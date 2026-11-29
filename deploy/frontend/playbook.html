@@ -133,6 +133,34 @@ body{background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,BlinkMacS
 .risk:before{content:"⚠ ";opacity:.8}
 .tagline{font-size:11.5px;color:var(--dim2);margin:16px 14px 6px;padding-left:2px}
 
+/* 持仓 */
+.hold{margin:0 14px 14px;background:var(--card);border-radius:14px;border:1px solid var(--line);overflow:hidden}
+.hold > .ttl{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-bottom:1px solid var(--line);font-size:13px;font-weight:600}
+.hold .tot{display:flex;gap:14px;padding:11px 14px;border-bottom:1px solid rgba(36,48,64,.5);font-size:12.5px;flex-wrap:wrap}
+.hold .tot span{color:var(--dim)}
+.hold .tot b{font-variant-numeric:tabular-nums}
+.hrow{padding:11px 14px;border-bottom:1px solid rgba(36,48,64,.5);cursor:pointer}
+.hrow:last-child{border-bottom:none}
+.hrow .l1{display:flex;align-items:baseline;gap:8px;margin-bottom:4px}
+.hrow .l1 .nm{font-size:14px;font-weight:600}
+.hrow .l1 .cd{font-size:11px;color:var(--dim2)}
+.hrow .l1 .pnl{margin-left:auto;font-size:15px;font-weight:700;font-variant-numeric:tabular-nums}
+.hrow .l2{display:flex;gap:9px;font-size:11.5px;color:var(--dim);flex-wrap:wrap;align-items:center}
+.hrow .act{font-size:11px;padding:1px 8px;border-radius:5px;font-weight:700}
+.act.bad{background:rgba(248,81,73,.18);color:var(--up)}
+.act.warn{background:rgba(210,153,34,.18);color:var(--warn)}
+.act.good{background:rgba(63,185,80,.16);color:var(--down)}
+.act.info{background:rgba(139,148,158,.16);color:var(--dim)}
+.hrow .why{font-size:11.5px;color:var(--dim2);margin-top:4px;line-height:1.5}
+.hrow .ops{display:flex;gap:8px;margin-top:8px}
+.hrow .ops button{flex:1;background:var(--card2);border:1px solid var(--line);color:var(--dim);border-radius:8px;padding:7px;font-size:12px;cursor:pointer}
+.hrow .ops button.sell{color:var(--warn);border-color:rgba(210,153,34,.4)}
+.hrow .ops button.del{color:var(--up);border-color:rgba(248,81,73,.35)}
+.hwarn{margin:0 14px 14px;padding:11px 13px;border-radius:11px;background:rgba(210,153,34,.1);border:1px solid rgba(210,153,34,.3);font-size:12.5px;color:var(--warn);line-height:1.6}
+.hempty{margin:0 14px 14px;padding:16px;border-radius:12px;background:var(--card);border:1px dashed var(--line);text-align:center;font-size:12.5px;color:var(--dim2)}
+.btn-add{width:100%;margin-top:14px;background:rgba(88,166,255,.15);border:1px solid rgba(88,166,255,.4);color:var(--info);border-radius:10px;padding:11px;font-size:13.5px;font-weight:600;cursor:pointer}
+.btn-add:active{opacity:.7}
+
 .ft{text-align:center;font-size:11px;color:var(--dim2);padding:20px 14px 0;line-height:1.8}
 .ft a{color:var(--info);text-decoration:none}
 .dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--down);margin-right:5px;animation:bl 2s infinite}
@@ -200,6 +228,9 @@ function render(d){
   h += '<div class="line">'+esc(d.verdict||'')+'</div>';
   h += '<div class="mode">战法：'+esc(s.mode||'')+'</div>';
   h += '</div>';
+
+  /* 持仓卡片占位 */
+  h += '<div id="hold-card"></div>';
 
   /* ── 情绪 ── */
   h += '<div class="card"><div class="ttl">📊 情绪周期<span class="sub">Gate 0</span></div><div class="bd">';
@@ -306,11 +337,99 @@ function render(d){
   }
 
   $('app').innerHTML = h;
+  loadHoldings();
   $('ts').innerHTML = '<span class="dot"></span>'+ (d.date||'') +'　生成 '+(d.elapsed_ms||0)+'ms';
   $('ft').innerHTML =
     '数据源：东财涨停池/炸板池 + 实时行情（Redis）<br>' +
     '情绪指标每日收盘后落库，晋级率需连续数据<br>' +
     '本页不构成投资建议。所有规则来自公开的游资打法，未经实盘验证。';
+}
+
+/* ══ 持仓管理 ══ */
+async function loadHoldings(){
+  const box = document.getElementById('hold-card');
+  if(!box) return;
+  try{
+    const r = await fetch('/api/playbook/holdings', {cache:'no-store'});
+    const d = await r.json();
+    if(!d.ok){ box.innerHTML = ''; return; }
+    if(!d.count){
+      box.innerHTML = '<div class="hempty">📋 还没有持仓记录<br><span style="font-size:11.5px">在下面搜索框查任意股票，点「加入持仓」开始跟踪</span></div>';
+      return;
+    }
+    const S = d.summary || {};
+    let h = '<div class="hold"><div class="ttl">📋 我的持仓<span class="sub">'+d.count+' 笔</span></div>';
+    h += '<div class="tot">';
+    h += '<span>成本 <b>'+(S.total_cost==null?'—':S.total_cost)+'</b></span>';
+    h += '<span>市值 <b>'+(S.total_now==null?'—':S.total_now)+'</b></span>';
+    h += '<span>盈亏 <b style="color:'+((S.total_pnl||0)>=0?'var(--up)':'var(--down)')+'">'+
+         (S.total_pnl==null?'—':((S.total_pnl>0?'+':'')+S.total_pnl))+
+         ' ('+(S.total_pnl_pct==null?'—':((S.total_pnl_pct>0?'+':'')+S.total_pnl_pct+'%'))+')</b></span>';
+    h += '</div>';
+    (d.holdings||[]).forEach(x=>{
+      const p = x.pnl_pct;
+      const col = p==null?'var(--dim)':(p>=0?'var(--up)':'var(--down)');
+      h += '<div class="hrow" onclick="if(!event.target.closest(\'button\'))diagnoseCode(\''+esc(x.code)+'\')">';
+      h += '<div class="l1"><span class="nm">'+esc(x.name)+'</span><span class="cd">'+esc(x.code)+'</span>'+
+           '<span class="pnl" style="color:'+col+'">'+(p==null?'—':((p>0?'+':'')+p+'%'))+'</span></div>';
+      h += '<div class="l2"><span class="act '+(x.level||'info')+'">'+esc(x.action)+'</span>'+
+           '<span>成本 '+x.cost+'</span><span>现价 '+(x.price==null?'—':x.price)+'</span>'+
+           '<span>持 '+x.days_held+' 天</span>'+
+           '<span>'+esc(x.industry)+'</span></div>';
+      h += '<div class="why">'+esc((x.reasons||[])[0]||'')+'</div>';
+      h += '<div class="ops">'+
+           '<button class="sell" onclick="sellPos('+x.id+',\''+esc(x.name)+'\')">卖出</button>'+
+           '<button class="del" onclick="delPos('+x.id+',\''+esc(x.name)+'\')">删除</button>'+
+           '</div>';
+      h += '</div>';
+    });
+    h += '</div>';
+    if((S.warnings||[]).length){
+      h += '<div class="hwarn">'+(S.warnings||[]).map(w=>'⚠ '+esc(w)).join('<br>')+'</div>';
+    }
+    box.innerHTML = h;
+  }catch(e){
+    box.innerHTML = '';
+  }
+}
+
+async function sellPos(id, name){
+  if(!confirm('卖出「'+name+'」？按当前价记录')) return;
+  try{
+    const r = await fetch('/api/playbook/sell', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({id:id})
+    });
+    const d = await r.json();
+    if(d.ok){
+      alert('已记录卖出：'+(d.sell_price==null?'—':d.sell_price)+
+            (d.pnl_pct==null?'':'（'+(d.pnl_pct>0?'+':'')+d.pnl_pct+'%）'));
+      loadHoldings();
+    }else{ alert('失败：'+(d.error||'')); }
+  }catch(e){ alert('网络错误'); }
+}
+
+async function delPos(id, name){
+  if(!confirm('删除「'+name+'」的记录？（不记录卖出）')) return;
+  try{
+    await fetch('/api/playbook/holdings?id='+id, {method:'DELETE'});
+    loadHoldings();
+  }catch(e){ alert('网络错误'); }
+}
+
+async function addPos(code, name, price){
+  const c = prompt('「'+name+'」买入成本价：', price||'');
+  if(!c) return;
+  const s = prompt('股数（可留空，只跟踪不记金额）：', '');
+  try{
+    const r = await fetch('/api/playbook/holdings', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({code:code, cost:parseFloat(c), shares:s?parseInt(s,10):0})
+    });
+    const d = await r.json();
+    if(d.ok){ alert('已加入持仓'); loadHoldings(); closeSheet(); }
+    else{ alert('失败：'+(d.error||'')); }
+  }catch(e){ alert('网络错误'); }
 }
 
 /* ══ 个股诊断 ══ */
@@ -401,6 +520,10 @@ function renderStock(d){
 
   h += '<div class="tagline">数据日 '+esc(d.date||'')+' · 当前情绪 '+esc((d.sentiment||{}).stage||'')+
        ' · 仓位上限 '+Math.round(((d.sentiment||{}).position_max||0)*100)+'%</div>';
+
+  /* 加入持仓 */
+  h += '<button class="btn-add" onclick="addPos(\''+esc(d.code)+'\',\''+esc(d.name)+'\','+
+       (d.price==null?'null':d.price)+')">＋ 加入持仓，开始跟踪</button>';
 
   shB.innerHTML = h;
 }

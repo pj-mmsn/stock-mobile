@@ -5529,6 +5529,50 @@ def api_ping():
     return jsonify({'ok': True})
 
 # 前端数据直连被拦截时的兜底代理（仅允许行情域名，防止被滥用）
+@app.route('/api/playbook/holdings', methods=['GET', 'POST', 'DELETE'])
+def api_pb_holdings():
+    """持仓管理
+    GET    ?all=1                          列表(含已卖出)
+    GET                                    持仓 + 每日动作建议
+    POST   {code,cost,shares?,buy_date?,note?}
+    DELETE ?id=N
+    """
+    try:
+        import playbook
+        if request.method == 'POST':
+            b = request.get_json(silent=True) or {}
+            code = str(b.get('code') or '').strip()
+            if not code or b.get('cost') in (None, ''):
+                return jsonify({'ok': False, 'error': 'needs code and cost'}), 400
+            return jsonify(playbook.add_holding(
+                code, b.get('cost'), b.get('shares') or 0,
+                b.get('buy_date'), b.get('note') or ''))
+        if request.method == 'DELETE':
+            hid = request.args.get('id', type=int)
+            if not hid:
+                return jsonify({'ok': False, 'error': 'needs id'}), 400
+            return jsonify(playbook.delete_holding(hid))
+        if request.args.get('all') == '1':
+            return jsonify({'ok': True, 'holdings': playbook.list_holdings(include_sold=True)})
+        return jsonify(playbook.holdings_plan())
+    except Exception as e:
+        import traceback; traceback.print_exc()
+        return jsonify({'ok': False, 'error': str(e)}), 500
+
+
+@app.route('/api/playbook/sell', methods=['POST'])
+def api_pb_sell():
+    """卖出：POST {id, price?, sell_date?}"""
+    try:
+        import playbook
+        b = request.get_json(silent=True) or {}
+        if not b.get('id'):
+            return jsonify({'ok': False, 'error': 'needs id'}), 400
+        return jsonify(playbook.sell_holding(b.get('id'), b.get('price'), b.get('sell_date')))
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
+
+
 @app.route('/api/playbook/stock')
 def api_playbook_stock():
     """个股诊断：给任意代码/名称，看它在四层漏斗里的定位

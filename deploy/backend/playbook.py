@@ -822,3 +822,269 @@ def analyze_stock(code, d=None):
         'risks': risks,
         'date': d.get('date'),
     }
+
+
+# ══════════════════════════════════════════════════════════════════
+# 持仓管理：买什么已经有了，这里解决「买了之后怎么拿、什么时候走」
+#
+# 纪律来自公开游资打法（陈小群/养家），按优先级判定：
+#   1 单笔亏损 > 5%           -> 无条件止损（铁律）
+#   2 跌破 5 日线             -> 走
+#   3 今日炸板                -> 减仓
+#   4 板块不再是主线          -> 减仓
+#   5 高位爆量 / 开板过多     -> 分批离场
+#   6 持有 >=2 日且涨幅 < 3%  -> 买入2日未达预期，平仓
+#   7 否则                    -> 继续持有
+# ══════════════════════════════════════════════════════════════════
+def _db():
+    P = _P()
+    import sqlite3
+    return sqlite3.connect(P.DB, timeout=15)
+
+
+def init_holdings():
+    with _db() as c:
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS pb_holdings ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " code TEXT NOT NULL, name TEXT, cost REAL NOT NULL,"
+            " shares INTEGER NOT NULL DEFAULT 0,"
+            " buy_date TEXT, note TEXT, created TEXT,"
+            " sold INTEGER NOT NULL DEFAULT 0,"
+            " sell_price REAL, sell_date TEXT)")
+
+
+def _qname(code):
+    P = _P()
+    try:
+        for k, v in P._REDIS.hgetall('sm:quotes').items():
+            kk = k.decode() if isinstance(k, bytes) else k
+            if kk == str(code):
+                return (json.loads(v).get('name') or str(code))
+    except Exception:
+        pass
+    return str(code)
+
+
+def add_holding(code, cost, shares=0, buy_date=None, note=''):
+    """加一笔持仓。shares 可为 0（只记成本不记数量，用于跟踪）"""
+    init_holdings()
+    code = str(code).strip()
+    try:
+        cost = float(cost)
+    except Exception:
+        return {'ok': False, 'error': '成本价不是数字'}
+    if cost <= 0:
+        return {'ok': False, 'error': '成本价必须 > 0'}
+    name = _qname(code)
+    bd = buy_date or datetime.now().strftime('%Y-%m-%d')
+    with _db() as c:
+        cur = c.execute(
+            "INSERT INTO pb_holdings (code,name,cost,shares,buy_date,note,created,sold)"
+            " VALUES (?,?,?,?,?,?,?,0)",
+            (code, name, cost, int(shares or 0), bd, note,
+             datetime.now().strftime('%Y-%m-%d %H:%M:%S')))
+        return {'ok': True, 'id': cur.lastrowid, 'code': code, 'name': name,
+                'cost': cost, 'shares': int(shares or 0), 'buy_date': bd}
+
+
+def list_holdings(include_sold=False):
+    init_holdings()
+    with _db() as c:
+        sql = ("SELECT id,code,name,cost,shares,buy_date,note,created,sold,sell_price,sell_date"
+               " FROM pb_holdings " + ("" if include_sold else "WHERE sold=0 ") + "ORDER BY id DESC")
+        rows = c.execute(sql).fetchall()
+    keys = ('id', 'code', 'name', 'cost', 'shares', 'buy_date', 'note',
+            'created', 'sold', 'sell_price', 'sell_date')
+    return [dict(zip(keys, r)) for r in rows]
+
+
+def sell_holding(hid, price=None, sell_date=None):
+    init_holdings()
+    with _db() as c:
+        row = c.execute("SELECT code,name,cost,shares FROM pb_holdings WHERE id=?",
+                        (hid,)).fetchone()
+        if not row:
+            return {'ok': False, 'error': '持仓不存在'}
+        code, name, cost, shares = row
+        px = None
+        if price not in (None, ''):
+            try:
+                px = float(price)
+            except Exception:
+                px = None
+        if px is None:
+            q = {}
+            try:
+                P = _P()
+                for k, v in P._REDIS.hgetall('sm:quotes').items():
+                    kk = k.decode() if isinstance(k, bytes) else k
+                    if kk == code:
+                        q = json.loads(v)
+                        break
+            except Exception:
+                pass
+            v = q.get('price')
+            px = float(v) if v else None
+        sd = sell_date or datetime.now().strftime('%Y-%m-%d')
+        c.execute("UPDATE pb_holdings SET sold=1, sell_price=?, sell_date=? WHERE id=?",
+                  (px, sd, hid))
+    pnl = round((px / cost - 1) * 100, 2) if (px and cost and cost > 0) else None
+    return {'ok': True, 'id': hid, 'name': name, 'sell_price': px,
+            'sell_date': sd, 'pnl_pct': pnl}
+
+
+def delete_holding(hid):
+    init_holdings()
+    with _db() as c:
+        c.execute("DELETE FROM pb_holdings WHERE id=?", (hid,))
+    return {'ok': True, 'id': hid}
+
+
+def _days_between(d0):
+    try:
+        a = datetime.strptime(str(d0)[:10], '%Y-%m-%d')
+        return max(0, (datetime.now() - a).days)
+    except Exception:
+        return 0
+
+
+def analyze_holding(h, d, sent, zt_map, zb_map, by_ind):
+    """单笔持仓的纪律诊断"""
+    code = str(h['code'])
+    try:
+        cost = float(h['cost'] or 0)
+    except Exception:
+        cost = 0.0
+    q = (d.get('quotes') or {}).get(code) or {}
+    px = q.get('price')
+    pnl = round((float(px) / cost - 1) * 100, 2) if (px and cost > 0) else None
+    days = _days_between(h.get('buy_date')) if h.get('buy_date') else 0
+
+    tech = _kline_tech(code, d.get('quotes') or {})
+    zt = zt_map.get(code)
+    zb = zb_map.get(code)
+    ind = (zt or {}).get('industry') or (d.get('industry') or {}).get(code) or '未分类'
+    sector = by_ind.get(ind) or []
+    sector_zt = len(sector)
+    sector_lian = sum(1 for a in sector if _i(a.get('limitCount'), 1) >= 2)
+    is_main = (sector_zt >= 5 and sector_lian >= 1)
+
+    reasons = []
+    action, level = '继续持有', 'good'
+
+    if pnl is not None and pnl <= -5:
+        action, level = '止损', 'bad'
+        reasons.append('亏损 %.1f%%，触发 -5%% 铁律，无条件止损' % pnl)
+    elif tech.get('ma5') and tech.get('close') and tech['close'] < tech['ma5']:
+        action, level = '止损', 'bad'
+        reasons.append('收盘 %.2f 跌破5日线 %.2f' % (tech['close'], tech['ma5']))
+    elif zb:
+        action, level = '减仓', 'warn'
+        reasons.append('今日炸板 %d 次，封板失败' % _i(zb.get('breakCount')))
+    elif zt and not is_main:
+        action, level = '减仓', 'warn'
+        reasons.append('所属板块「%s」今日仅 %d 家涨停，已无板块效应' % (ind, sector_zt))
+    elif zt:
+        lc = _i(zt.get('limitCount'), 1)
+        bc = _i(zt.get('breakCount'))
+        to = q.get('turnover')
+        if bc >= 3:
+            action, level = '减仓', 'warn'
+            reasons.append('今日开板 %d 次，分歧巨大' % bc)
+        elif to is not None and float(to) > 45:
+            action, level = '分批止盈', 'warn'
+            reasons.append('换手 %.0f%%，高位爆量，分批离场' % float(to))
+        else:
+            reasons.append('%d 板，封板正常' % lc)
+    elif days >= 2 and pnl is not None and pnl < 3:
+        action, level = '平仓', 'warn'
+        reasons.append('持有 %d 日仅 %+.1f%%，不达预期（铁律：2 日不达预期就走）' % (days, pnl))
+    else:
+        if tech.get('above_ma5'):
+            reasons.append('未涨停但仍在 5 日线上方，趋势未破')
+        else:
+            action, level = '减仓', 'warn'
+            reasons.append('已跌出涨停池且跌破 5 日线')
+
+    if zt:
+        reasons.append('仍在涨停池：%d 板，封单占比 %.2f%%' % (
+            _i(zt.get('limitCount'), 1), _f(zt.get('sealRatio'))))
+    if pnl is not None:
+        reasons.append('当前浮盈亏 %+.2f%%，持有 %d 天' % (pnl, days))
+
+    sh = h.get('shares') or 0
+    return {
+        'id': h['id'], 'code': code, 'name': h.get('name') or code,
+        'cost': cost, 'shares': sh,
+        'price': px, 'pnl_pct': pnl,
+        'pnl_amount': round((float(px) - cost) * sh, 2) if (px and sh) else None,
+        'days_held': days, 'buy_date': h.get('buy_date'),
+        'industry': ind, 'is_main': is_main, 'sector_zt': sector_zt,
+        'limit_count': _i(zt.get('limitCount'), 1) if zt else None,
+        'in_zt_pool': bool(zt), 'is_zb': bool(zb),
+        'action': action, 'level': level, 'reasons': reasons,
+        'stop_price': round(cost * 0.95, 2) if cost else None,
+        'above_ma5': tech.get('above_ma5'), 'ma5': tech.get('ma5'),
+        'note': h.get('note') or '',
+    }
+
+
+def holdings_plan(include_analysis=True, d=None):
+    """持仓作战计划：每只给动作 + 总体风险检查"""
+    if d is None:
+        d = load_data()
+    if d.get('error'):
+        return {'ok': False, 'error': d['error']}
+    hs = list_holdings()
+    if not hs:
+        return {'ok': True, 'count': 0, 'holdings': [],
+                'summary': None, 'message': '还没有持仓记录'}
+
+    zt_map = {str(x.get('code')): x for x in d['zt']}
+    zb_map = {str(x.get('code')): x for x in d['zb']}
+    by_ind = {}
+    for x in d['zt']:
+        by_ind.setdefault(x.get('industry') or '未分类', []).append(x)
+
+    sent = gate0_sentiment(d)
+    items = [analyze_holding(h, d, sent, zt_map, zb_map, by_ind) for h in hs]
+
+    total_cost = sum((x['cost'] or 0) * (x['shares'] or 0) for x in items if x.get('shares'))
+    total_now = sum((x['price'] or x['cost'] or 0) * (x['shares'] or 0)
+                    for x in items if x.get('shares'))
+    total_pnl = round(total_now - total_cost, 2) if total_cost else None
+    total_pnl_pct = round((total_now / total_cost - 1) * 100, 2) if total_cost else None
+
+    by_action = {}
+    for x in items:
+        by_action.setdefault(x['action'], []).append(x['name'])
+
+    conc = {}
+    for x in items:
+        conc[x['industry']] = conc.get(x['industry'], 0) + 1
+    over = [k for k, v in conc.items() if v >= 3]
+
+    warnings = []
+    bad = [x for x in items if x['level'] == 'bad']
+    if bad:
+        warnings.append('有 %d 只触发止损铁律：%s' % (len(bad), '、'.join(x['name'] for x in bad)))
+    if len(items) > 5:
+        warnings.append('持仓 %d 只，超过短线建议的 5 只，分散注意力' % len(items))
+    if over:
+        warnings.append('板块集中：%s 各持 3 只以上，同涨同跌风险大' % '、'.join(over))
+    if sent['position_max'] <= 0:
+        warnings.append('当前情绪为「%s」，建议空仓，但你仍有 %d 只持仓' % (sent['stage'], len(items)))
+
+    return {
+        'ok': True, 'count': len(items),
+        'date': d.get('date'), 'sentiment_stage': sent['stage'],
+        'holdings': items if include_analysis else [],
+        'summary': {
+            'total_cost': round(total_cost, 2) if total_cost else None,
+            'total_now': round(total_now, 2) if total_now else None,
+            'total_pnl': total_pnl, 'total_pnl_pct': total_pnl_pct,
+            'by_action': by_action, 'concentration': conc,
+            'warnings': warnings,
+        },
+    }
