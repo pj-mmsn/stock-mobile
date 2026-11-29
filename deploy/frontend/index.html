@@ -7,9 +7,27 @@
   <link rel="stylesheet" href="assets/index-quant0560.css" />
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon-192.png" />
+  <style>
+    /* 2026-11-30 新增：作战计划入口（独立页，不侵入主包）
+       主 App 是 762KB 压缩产物无源码，改动风险高；
+       这里用悬浮按钮做入口，零风险、可随时摘掉。 */
+    #pb-entry{
+      position:fixed; right:10px; z-index:9998;
+      bottom:calc(env(safe-area-inset-bottom, 0px) + 74px);
+      display:flex; align-items:center; gap:5px;
+      background:linear-gradient(135deg,#1f6feb,#58a6ff);
+      color:#fff; font-size:12.5px; font-weight:600;
+      padding:8px 13px; border-radius:20px; text-decoration:none;
+      box-shadow:0 3px 12px rgba(31,111,235,.45);
+      font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+      -webkit-tap-highlight-color:transparent;
+    }
+    #pb-entry:active{transform:scale(.95);opacity:.85}
+  </style>
 </head>
 <body>
   <div id="app"></div>
+  <a id="pb-entry" href="./playbook.html">🎯 作战计划</a>
   <script type="module" src="assets/index-quant0621.js"></script>
 </body>
 </html>
