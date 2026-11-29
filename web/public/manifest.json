@@ -1,0 +1,14 @@
+{
+  "name": "短线作战台",
+  "short_name": "作战台",
+  "description": "A股短线情绪周期与龙头战法作战面板",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0b0f14",
+  "theme_color": "#0b0f14",
+  "orientation": "portrait",
+  "icons": [
+    { "src": "./favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

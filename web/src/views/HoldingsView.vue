@@ -1,0 +1,173 @@
+<script setup>
+import { ref, onMounted, onUnmounted } from 'vue'
+import { getHoldings, sellHolding, delHolding, fmtPct } from '../api'
+import { openStock } from '../sheet'
+
+const loading = ref(true)
+const err = ref('')
+const data = ref(null)
+let timer = null
+
+async function load(silent = false) {
+  if (!silent) loading.value = true
+  err.value = ''
+  try {
+    data.value = await getHoldings()
+    if (data.value && data.value.ok === false) err.value = data.value.error || '读取失败'
+  } catch (e) {
+    err.value = e.message
+  } finally {
+    loading.value = false
+  }
+}
+
+async function onSell(x) {
+  if (!confirm(`卖出「${x.name}」？按当前价记录`)) return
+  try {
+    const r = await sellHolding({ id: x.id })
+    if (r.ok) {
+      alert(`已记录卖出：${r.sell_price ?? '—'}${r.pnl_pct == null ? '' : `（${fmtPct(r.pnl_pct, 2)}）`}`)
+      load(true)
+    } else alert('失败：' + (r.error || ''))
+  } catch (e) {
+    alert('失败：' + e.message)
+  }
+}
+
+async function onDel(x) {
+  if (!confirm(`删除「${x.name}」的记录？（不记录卖出）`)) return
+  try {
+    await delHolding(x.id)
+    load(true)
+  } catch (e) {
+    alert('失败：' + e.message)
+  }
+}
+
+function schedule() {
+  clearTimeout(timer)
+  timer = setTimeout(async () => {
+    await load(true)
+    schedule()
+  }, 60000)
+}
+function onVis() {
+  if (!document.hidden) {
+    load(true)
+    schedule()
+  }
+}
+
+onMounted(async () => {
+  await load()
+  schedule()
+  document.addEventListener('visibilitychange', onVis)
+})
+onUnmounted(() => {
+  clearTimeout(timer)
+  document.removeEventListener('visibilitychange', onVis)
+})
+
+const LEVEL = { good: 'ok', bad: 'hot', warn: 'warn', info: 'gray' }
+</script>
+
+<template>
+  <div class="page">
+    <div v-if="loading" class="card">
+      <div class="card-bd"><div class="skeleton" style="height:80px" /></div>
+    </div>
+
+    <div v-else-if="err" class="empty">
+      <div class="ico">⚠</div>
+      <div class="t">{{ err }}</div>
+      <button class="btn" style="margin-top:14px;max-width:180px;margin-left:auto;margin-right:auto" @click="load()">重试</button>
+    </div>
+
+    <template v-else-if="data">
+      <!-- 空态 -->
+      <div v-if="!data.count" class="empty">
+        <div class="ico">📋</div>
+        <div class="t">还没有持仓记录</div>
+        <div class="s">去「个股」页查任意股票，点「加入持仓」开始跟踪</div>
+      </div>
+
+      <template v-else>
+        <!-- 汇总 -->
+        <div class="card">
+          <div class="card-hd">
+            📋 持仓汇总
+            <span class="spacer" />
+            <span class="tag">{{ data.count }} 笔</span>
+          </div>
+          <div class="card-bd">
+            <div class="metrics" style="grid-template-columns:repeat(3,1fr)">
+              <div class="metric">
+                <div class="v num">{{ data.summary.total_cost ?? '—' }}</div>
+                <div class="k">总成本</div>
+              </div>
+              <div class="metric">
+                <div class="v num">{{ data.summary.total_now ?? '—' }}</div>
+                <div class="k">当前市值</div>
+              </div>
+              <div class="metric">
+                <div
+                  class="v num"
+                  :class="(data.summary.total_pnl || 0) >= 0 ? 'up' : 'down'"
+                >{{ data.summary.total_pnl == null ? '—' : (data.summary.total_pnl > 0 ? '+' : '') + data.summary.total_pnl }}</div>
+                <div class="k">
+                  盈亏 {{ data.summary.total_pnl_pct == null ? '' : fmtPct(data.summary.total_pnl_pct, 2) }}
+                </div>
+              </div>
+            </div>
+
+            <div style="margin-top:12px;font-size:12px;color:var(--txt3)">
+              情绪：{{ data.sentiment_stage }} · 数据日 {{ data.date }}
+            </div>
+          </div>
+        </div>
+
+        <!-- 告警 -->
+        <div v-for="(w, i) in data.summary.warnings" :key="i" class="alert">
+          <span>⚠</span><span>{{ w }}</span>
+        </div>
+
+        <!-- 每只 -->
+        <div class="card">
+          <div class="card-hd">持仓明细</div>
+          <div class="card-bd">
+            <div v-for="x in data.holdings" :key="x.id" style="padding:12px 0;border-bottom:1px solid rgba(35,45,58,.6)">
+              <div style="display:flex;align-items:baseline;gap:8px" @click="openStock(x.code)">
+                <span style="font-size:15px;font-weight:650">{{ x.name }}</span>
+                <span class="num" style="font-size:11px;color:var(--txt3)">{{ x.code }}</span>
+                <span class="badge" :class="LEVEL[x.level] || 'gray'" style="margin-left:auto">{{ x.action }}</span>
+                <span
+                  class="num"
+                  style="font-size:16px;font-weight:700;min-width:74px;text-align:right"
+                  :style="{ color: x.pnl_pct == null ? 'var(--txt3)' : x.pnl_pct >= 0 ? 'var(--up)' : 'var(--down)' }"
+                >{{ x.pnl_pct == null ? '—' : fmtPct(x.pnl_pct, 2) }}</span>
+              </div>
+
+              <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:11.5px;color:var(--txt2);margin-top:6px">
+                <span>成本 <b style="color:var(--txt)">{{ x.cost }}</b></span>
+                <span>现价 <b style="color:var(--txt)">{{ x.price ?? '—' }}</b></span>
+                <span>持 <b style="color:var(--txt)">{{ x.days_held }}</b> 天</span>
+                <span>{{ x.industry }}</span>
+                <span v-if="x.in_zt_pool" class="badge hot">{{ x.limit_count }}板</span>
+              </div>
+
+              <div style="font-size:12px;color:var(--txt2);margin-top:7px;line-height:1.6">
+                <div v-for="(r, i) in x.reasons" :key="i">· {{ r }}</div>
+              </div>
+
+              <div class="btn-row" style="margin-top:9px">
+                <button class="btn sm" @click="openStock(x.code)">诊断</button>
+                <button class="btn sm" style="color:var(--warn);border-color:rgba(224,163,58,.35)" @click="onSell(x)">卖出</button>
+                <button class="btn sm danger" @click="onDel(x)">删除</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </template>
+    </template>
+  </div>
+</template>
