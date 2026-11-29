@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0d1117">
+<title>今日作战计划</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+:root{
+  --bg:#0d1117; --card:#161b22; --card2:#1c2230; --line:#243040;
+  --txt:#e6edf3; --dim:#8b949e; --dim2:#5c6773;
+  --up:#f85149; --down:#3fb950; --warn:#d29922; --info:#58a6ff;
+  --hot:#ff7b72; --cold:#79c0ff;
+}
+body{background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;padding:0 0 40px;max-width:640px;margin:0 auto}
+.hd{position:sticky;top:0;z-index:10;background:rgba(13,17,23,.95);backdrop-filter:blur(12px);border-bottom:1px solid var(--line);padding:10px 14px;display:flex;align-items:center;justify-content:space-between}
+.hd h1{font-size:15px;font-weight:600;letter-spacing:.3px}
+.hd .ts{font-size:11px;color:var(--dim2)}
+.pill{display:inline-block;padding:2px 9px;border-radius:20px;font-size:11px;font-weight:600;line-height:1.5}
+.pill.g{background:rgba(63,185,80,.15);color:var(--down)}
+.pill.y{background:rgba(210,153,34,.15);color:var(--warn)}
+.pill.r{background:rgba(248,81,73,.15);color:var(--up)}
+.pill.b{background:rgba(88,166,255,.15);color:var(--info)}
+
+/* 顶部结论 */
+.verdict{margin:12px 14px;padding:16px;border-radius:14px;background:linear-gradient(135deg,#1a2332,#161b22);border:1px solid var(--line)}
+.verdict .stage{font-size:22px;font-weight:700;letter-spacing:.5px;margin-bottom:6px}
+.verdict .pos{font-size:13px;color:var(--dim);margin-bottom:10px}
+.verdict .pos b{color:var(--warn);font-size:17px;font-weight:700}
+.verdict .line{font-size:13.5px;color:var(--txt);line-height:1.7;padding-top:10px;border-top:1px dashed var(--line)}
+.verdict .mode{font-size:12px;color:var(--dim);margin-top:8px}
+
+/* 卡片 */
+.card{margin:0 14px 14px;background:var(--card);border-radius:14px;border:1px solid var(--line);overflow:hidden}
+.card > .ttl{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-bottom:1px solid var(--line);font-size:13px;font-weight:600}
+.card > .ttl .sub{font-weight:400;font-size:11.5px;color:var(--dim2)}
+.card > .bd{padding:12px 14px}
+
+/* 情绪指标网格 */
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.grid .cell{background:var(--card2);border-radius:10px;padding:10px 8px;text-align:center}
+.grid .cell .v{font-size:18px;font-weight:700;font-variant-numeric:tabular-nums}
+.grid .cell .k{font-size:11px;color:var(--dim);margin-top:2px}
+.warnv{color:var(--warn)} .upv{color:var(--up)} .downv{color:var(--down)}
+
+/* 梯队 */
+.ladder{margin-top:14px}
+.lad-row{display:flex;align-items:center;gap:8px;margin-bottom:5px;font-size:12px}
+.lad-row .lb{width:38px;text-align:right;color:var(--dim);font-variant-numeric:tabular-nums;flex-shrink:0}
+.lad-row .bar{flex:1;height:18px;background:var(--card2);border-radius:5px;overflow:hidden;position:relative}
+.lad-row .bar i{display:block;height:100%;border-radius:5px;background:linear-gradient(90deg,#1f6feb,#58a6ff)}
+.lad-row .bar.hi i{background:linear-gradient(90deg,#da3633,#f85149)}
+.lad-row .cnt{width:42px;text-align:right;color:var(--txt);font-variant-numeric:tabular-nums;flex-shrink:0}
+
+/* 板块 */
+.ind{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid rgba(36,48,64,.5)}
+.ind:last-child{border-bottom:none}
+.ind .rank{width:20px;height:20px;border-radius:6px;background:var(--card2);color:var(--dim);font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.ind.main .rank{background:rgba(248,81,73,.18);color:var(--up)}
+.ind .nm{flex:1;font-size:13.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ind .meta{font-size:11.5px;color:var(--dim);white-space:nowrap;font-variant-numeric:tabular-nums}
+.ind .sc{font-size:12px;font-weight:700;color:var(--info);width:44px;text-align:right;font-variant-numeric:tabular-nums}
+
+/* 龙头行 */
+.lead{padding:11px 0;border-bottom:1px solid rgba(36,48,64,.5)}
+.lead:last-child{border-bottom:none}
+.lead .r1{display:flex;align-items:baseline;gap:8px;margin-bottom:5px}
+.lead .nm{font-size:14px;font-weight:600}
+.lead .cd{font-size:11px;color:var(--dim2);font-variant-numeric:tabular-nums}
+.lead .bdg{margin-left:auto;font-size:11px;padding:1px 7px;border-radius:5px;background:var(--card2);color:var(--dim)}
+.lead .bdg.hot{background:rgba(248,81,73,.15);color:var(--up);font-weight:700}
+.lead .r2{display:flex;flex-wrap:wrap;gap:10px;font-size:11.5px;color:var(--dim)}
+.lead .r2 b{color:var(--txt);font-weight:600}
+
+/* 买点卡 */
+.act{margin-bottom:12px;border-radius:12px;background:var(--card2);border:1px solid rgba(88,166,255,.25);overflow:hidden}
+.act:last-child{margin-bottom:0}
+.act .top{padding:11px 13px;background:rgba(88,166,255,.07);display:flex;align-items:center;gap:8px}
+.act .top .nm{font-size:14.5px;font-weight:700}
+.act .top .cd{font-size:11px;color:var(--dim2)}
+.act .top .pos{margin-left:auto;font-size:12px;font-weight:700;color:var(--warn)}
+.act .body{padding:11px 13px}
+.trg{display:flex;gap:8px;margin-bottom:9px;align-items:flex-start}
+.trg .tag{flex-shrink:0;font-size:10.5px;padding:2px 7px;border-radius:5px;font-weight:700;margin-top:1px}
+.tag.entry{background:rgba(63,185,80,.16);color:var(--down)}
+.tag.invalid{background:rgba(248,81,73,.16);color:var(--up)}
+.tag.note{background:rgba(139,148,158,.16);color:var(--dim)}
+.trg .tx{font-size:12.5px;line-height:1.6;color:var(--txt)}
+.trg .tx.dim{color:var(--dim)}
+.stop{display:flex;justify-content:space-between;font-size:12px;padding-top:9px;border-top:1px dashed rgba(36,48,64,.7);color:var(--dim)}
+.stop b{color:var(--up);font-size:13px;font-variant-numeric:tabular-nums}
+
+.veto{padding:9px 0;border-bottom:1px solid rgba(36,48,64,.5);font-size:12.5px;color:var(--dim)}
+.veto:last-child{border-bottom:none}
+.veto .x{color:var(--up);font-weight:700;margin-right:6px}
+.empty{padding:22px 14px;text-align:center;color:var(--dim2);font-size:13px}
+.empty .big{font-size:30px;margin-bottom:8px;opacity:.5}
+
+.ft{text-align:center;font-size:11px;color:var(--dim2);padding:20px 14px 0;line-height:1.8}
+.ft a{color:var(--info);text-decoration:none}
+.dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--down);margin-right:5px;animation:bl 2s infinite}
+@keyframes bl{0%,100%{opacity:1}50%{opacity:.25}}
+.err{margin:14px;padding:14px;border-radius:12px;background:rgba(248,81,73,.1);border:1px solid rgba(248,81,73,.3);font-size:13px;color:var(--up)}
+</style>
+</head>
+<body>
+
+<div class="hd">
+  <h1>🎯 今日作战计划</h1>
+  <div class="ts" id="ts">加载中…</div>
+</div>
+
+<div id="app"><div class="empty"><div class="big">⏳</div>正在读取市场数据…</div></div>
+
+<div class="ft" id="ft"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let timer = null;
+
+function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function num(v, d=1){ return (v==null||isNaN(v)) ? '—' : Number(v).toFixed(d); }
+function pct(v, d=1){ return (v==null||isNaN(v)) ? '—' : (v>0?'+':'')+Number(v).toFixed(d)+'%'; }
+
+function stageClass(st){
+  if(!st) return 'b';
+  if(st.indexOf('发酵')>=0) return 'r';
+  if(st.indexOf('启动')>=0) return 'g';
+  if(st.indexOf('分歧')>=0) return 'y';
+  if(st.indexOf('高潮')>=0) return 'y';
+  if(st.indexOf('退潮')>=0||st.indexOf('冰点')>=0) return 'b';
+  return 'b';
+}
+
+function render(d){
+  if(!d || d.ok===false){
+    $('app').innerHTML = '<div class="err">⚠ 读取失败：'+esc((d&&d.error)||'未知错误')+'</div>';
+    return;
+  }
+  const s = d.sentiment || {};
+  const ml = d.mainlines || {};
+  const acts = d.actionable || [];
+  const rej = d.rejected || [];
+  const leads = d.leaders || [];
+
+  let h = '';
+
+  /* ── 顶部结论 ── */
+  h += '<div class="verdict">';
+  h += '<div class="stage">'+esc(s.stage||'—')+' <span class="pill '+stageClass(s.stage)+'">情绪分 '+(s.score>0?'+':'')+(s.score||0)+'</span></div>';
+  h += '<div class="pos">仓位上限 <b>'+Math.round((s.position_max||0)*100)+'%</b>　·　'+
+       '涨停 '+ (s.n_zt||0) +' 家 / 炸板率 '+ num(s.break_rate) +'%　·　最高 '+ (s.max_board||0) +' 板</div>';
+  h += '<div class="line">'+esc(d.verdict||'')+'</div>';
+  h += '<div class="mode">战法：'+esc(s.mode||'')+'</div>';
+  h += '</div>';
+
+  /* ── 情绪 ── */
+  h += '<div class="card"><div class="ttl">📊 情绪周期<span class="sub">Gate 0</span></div><div class="bd">';
+  h += '<div class="grid">';
+  h += cell(s.n_zt, '涨停家数', (s.n_zt>=100?'upv':(s.n_zt<40?'downv':'')));
+  h += cell(num(s.break_rate)+'%', '炸板率', (s.break_rate>30?'downv':(s.break_rate<15?'upv':'')));
+  h += cell((s.max_board||0)+'板', '连板高度', (s.max_board>=5?'upv':''));
+  h += cell(s.n_lian, '连板家数', '');
+  h += cell(s.promotion==null?'—':num(s.promotion)+'%', '首板晋级率', (s.promotion>=30?'upv':''));
+  h += cell(s.premium==null?'—':pct(s.premium), '昨涨停溢价', (s.premium>0?'upv':(s.premium<-2?'downv':'')));
+  h += '</div>';
+
+  if(s.prev_gap_note){
+    h += '<div style="margin-top:10px;font-size:11.5px;color:var(--dim2)">ℹ '+esc(s.prev_gap_note)+'　（后端每日落库后即可计算）</div>';
+  }
+
+  const lad = s.ladder || {};
+  const keys = Object.keys(lad).map(Number).sort((a,b)=>b-a);
+  const maxv = Math.max.apply(null, keys.map(k=>lad[k]).concat([1]));
+  if(keys.length){
+    h += '<div class="ladder">';
+    keys.forEach(k=>{
+      const v = lad[k];
+      const w = Math.max(3, v/maxv*100);
+      h += '<div class="lad-row"><div class="lb">'+k+'板</div>'+
+           '<div class="bar'+(k>=3?' hi':'')+'"><i style="width:'+w+'%"></i></div>'+
+           '<div class="cnt">'+v+'</div></div>';
+    });
+    h += '</div>';
+  }
+  h += '</div></div>';
+
+  /* ── 主线 ── */
+  h += '<div class="card"><div class="ttl">🔥 主线板块<span class="sub">Gate 1 · 排除 '+(ml.excluded_count||0)+' 个杂毛</span></div><div class="bd">';
+  const mains = ml.main || [];
+  if(!mains.length){
+    h += '<div class="empty">无合格主线（涨停≥5家且有连板）</div>';
+  }else{
+    mains.forEach((m,i)=>{
+      h += '<div class="ind main"><div class="rank">'+(i+1)+'</div>'+
+           '<div class="nm">'+esc(m.industry)+'</div>'+
+           '<div class="meta">涨停'+m.n_zt+' 最高'+m.max_board+'板 封单'+num(m.seal_sum,1)+'亿</div>'+
+           '<div class="sc">'+num(m.score,1)+'</div></div>';
+    });
+    const ex = (ml.excluded_top||[]).slice(0,4);
+    if(ex.length){
+      h += '<div style="margin-top:10px;font-size:11.5px;color:var(--dim2)">被排除：'+
+           ex.map(e=>esc(e.industry)+'('+e.n_zt+'家/'+e.max_board+'板)').join('、')+'</div>';
+    }
+  }
+  h += '</div></div>';
+
+  /* ── 可执行 ── */
+  h += '<div class="card"><div class="ttl">⚔️ 可执行标的<span class="sub">Gate 3+4 · '+acts.length+' 只</span></div><div class="bd">';
+  if(!acts.length){
+    h += '<div class="empty"><div class="big">🛑</div>今日不出手<br><span style="font-size:12px">宁缺勿滥。等信号，不追。</span></div>';
+  }else{
+    acts.forEach(x=>{
+      h += '<div class="act">';
+      h += '<div class="top"><span class="nm">'+esc(x.name)+'</span><span class="cd">'+esc(x.code)+'</span>'+
+           '<span class="bdg hot">'+x.limit_count+'板</span>'+
+           '<span class="pos">≤'+Math.round((x.position||0)*100)+'%</span></div>';
+      h += '<div class="body">';
+      (x.entries||[]).forEach(e=>{
+        h += '<div class="trg"><span class="tag entry">'+esc(e.type)+'</span><div class="tx">'+esc(e.trigger)+'</div></div>';
+        h += '<div class="trg"><span class="tag invalid">失效</span><div class="tx dim">'+esc(e.invalid)+'</div></div>';
+        if(e.note) h += '<div class="trg"><span class="tag note">依据</span><div class="tx dim">'+esc(e.note)+'</div></div>';
+      });
+      h += '<div class="stop"><span>止损（-5%铁律）</span><b>'+(x.stop_loss||'—')+'</b></div>';
+      h += '</div></div>';
+    });
+  }
+
+  if(rej.length){
+    h += '<div style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--line)">';
+    h += '<div style="font-size:11.5px;color:var(--dim2);margin-bottom:6px">已否决</div>';
+    rej.forEach(x=>{
+      h += '<div class="veto"><span class="x">✗</span>'+esc(x.name)+' <span style="color:var(--dim2)">'+esc(x.code)+'</span> — '+esc(x.veto)+'</div>';
+    });
+    h += '</div>';
+  }
+  h += '</div></div>';
+
+  /* ── 龙头强度明细 ── */
+  if(leads.length){
+    h += '<div class="card"><div class="ttl">👑 龙头强度明细<span class="sub">Gate 2 · 按强度排序</span></div><div class="bd">';
+    leads.slice(0,8).forEach(L=>{
+      const fm = (L.first_min!=null && L.first_min<=0.5) ? '集合竞价' : ((L.first_min!=null?Math.round(L.first_min):'—')+'分');
+      const tr = L.turnover==null ? '—' : Math.round(L.turnover)+'%';
+      h += '<div class="lead">';
+      h += '<div class="r1"><span class="nm">'+esc(L.name)+'</span><span class="cd">'+esc(L.code)+'</span>'+
+           '<span class="bdg'+(L.limit_count>=3?' hot':'')+'">'+L.limit_count+'板</span></div>';
+      h += '<div class="r2">'+
+           '<span>强度 <b>'+num(L.strength,1)+'</b></span>'+
+           '<span>封单占比 <b>'+num(L.seal_ratio,2)+'%</b></span>'+
+           '<span>封板 <b>'+fm+'</b></span>'+
+           '<span>开板 <b>'+L.break_count+'</b>次</span>'+
+           '<span>换手 <b>'+tr+'</b></span>'+
+           '<span>可买 <b>'+num(L.tradeable,2)+'</b></span>'+
+           '</div></div>';
+    });
+    h += '</div></div>';
+  }
+
+  $('app').innerHTML = h;
+  $('ts').innerHTML = '<span class="dot"></span>'+ (d.date||'') +'　生成 '+(d.elapsed_ms||0)+'ms';
+  $('ft').innerHTML =
+    '数据源：东财涨停池/炸板池 + 实时行情（Redis）<br>' +
+    '情绪指标每日收盘后落库，晋级率需连续数据<br>' +
+    '本页不构成投资建议。所有规则来自公开的游资打法，未经实盘验证。';
+}
+
+function cell(v,k,cls){
+  return '<div class="cell"><div class="v '+(cls||'')+'">'+ (v==null?'—':v) +'</div><div class="k">'+k+'</div></div>';
+}
+
+async function load(){
+  try{
+    const r = await fetch('/api/playbook', {cache:'no-store'});
+    const d = await r.json();
+    render(d);
+  }catch(e){
+    $('app').innerHTML = '<div class="err">⚠ 网络错误：'+esc(e.message)+'</div>';
+  }
+}
+
+function isTradingTime(){
+  const n = new Date(); const d = n.getDay();
+  if(d===0||d===6) return false;
+  const m = n.getHours()*60 + n.getMinutes();
+  return (m>=9*60+15 && m<=15*60+5);
+}
+
+function schedule(){
+  if(timer) clearTimeout(timer);
+  const iv = isTradingTime() ? 30000 : 300000;   // 盘中 30s，其余 5min
+  timer = setTimeout(async ()=>{ await load(); schedule(); }, iv);
+}
+
+load().then(schedule);
+document.addEventListener('visibilitychange', ()=>{
+  if(!document.hidden){ load().then(schedule); }
+});
+</script>
+</body>
+</html>

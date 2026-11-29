@@ -1,0 +1,538 @@
+# -*- coding: utf-8 -*-
+"""A股短线作战计划引擎 playbook.py
+
+设计依据（游资体系，非因子模型）：
+  炒股养家：情绪周期四阶段，退潮期空仓是最高胜率；买在分歧卖在一致
+  陈小群：只做主线龙头；龙头需带动板块≥5家；换手10%~30%健康，>60%死亡换手
+  赵老哥：二板定龙头，一板看不出；没爆量的不能算龙头
+
+四层漏斗：
+  Gate 0 情绪阶段  → 决定今天做不做、总仓位
+  Gate 1 主线板块  → 涨停≥5家且有连板，否则杂毛
+  Gate 2 龙头强度  → 连板/封单占比/封板时间/开板次数/换手
+  Gate 3 买点条件  → 弱转强 / 分歧低吸 / 首板试错
+  Gate 4 可买性    → 一字板买不到，必须排除
+
+输出：明日作战计划（不是"选股名单"——不给大名单，不符合就明说今天不做）
+"""
+import json
+import time
+from datetime import datetime, timedelta
+from collections import defaultdict, Counter
+
+VERSION = 'pb-2026-11-29'
+STAGE_NAMES = ('冰点', '启动', '发酵', '高潮', '分歧', '退潮')
+
+
+def _P():
+    """惰性导入，避免与 predict_server 循环依赖"""
+    import predict_server as P
+    return P
+
+
+# ══════════════════════════════════════════════════════════════════
+# 工具
+# ══════════════════════════════════════════════════════════════════
+def _f(x, d=0.0):
+    try:
+        return float(x)
+    except Exception:
+        return d
+
+
+def _i(x, d=0):
+    try:
+        return int(x)
+    except Exception:
+        return d
+
+
+def first_seal_minutes(t):
+    """首次封板时间(如 92500) → 距 9:30 开盘分钟数；集合竞价涨停记 0"""
+    t = _i(t)
+    if t <= 0:
+        return 240.0
+    hh, mm = t // 10000, (t % 10000) // 100
+    if hh < 9 or (hh == 9 and mm <= 30):
+        return 0.0
+    mins = (hh - 9) * 60 + mm - 30
+    if hh >= 13:
+        mins -= 90                      # 午休
+    elif hh == 11 and mm > 30:
+        mins -= 0
+    return max(0.0, min(240.0, float(mins)))
+
+
+def is_one_word(zt_item, quote):
+    """一字板：集合竞价就封 + 换手极低 → 买不到"""
+    fm = first_seal_minutes(zt_item.get('firstTime'))
+    to = _f((quote or {}).get('turnover'), -1)
+    if fm <= 0.5 and (to < 0 or to < 3.0):
+        return True
+    return False
+
+
+def tradeable_score(zt_item, quote):
+    """可买性 0~1：换手是否充分、封单是否坚决、会不会开板
+
+    核心矛盾：最强的票买不到，能买到的是弱票。
+    所以这一步要回答「在能买到的里面哪个最好」，而不是「哪个最好」。
+    """
+    to = _f((quote or {}).get('turnover'), -1)
+    seal_ratio = _f(zt_item.get('sealRatio'))
+    fm = first_seal_minutes(zt_item.get('firstTime'))
+    bc = _i(zt_item.get('breakCount'))
+
+    if is_one_word(zt_item, quote):
+        return 0.0, '一字板，只能竞价排队'
+    s = 0.5
+    if 5 <= to <= 30:
+        s += 0.3                          # 换手健康，能买得到
+    elif 3 <= to < 5:
+        s += 0.1
+    elif 30 < to <= 45:
+        s += 0.05
+    elif to > 60:
+        s -= 0.4                          # 死亡换手
+    if seal_ratio >= 3:
+        s += 0.2
+    elif seal_ratio >= 1:
+        s += 0.1
+    elif seal_ratio < 0.3:
+        s -= 0.2                          # 封板不坚决
+    if bc >= 3:
+        s -= 0.15                         # 反复开板
+    if fm <= 5:
+        s += 0.1                          # 早封
+    s = max(0.0, min(1.0, s))
+    note = ''
+    if s < 0.3:
+        note = '可买性差'
+    return round(s, 2), note
+
+
+# ══════════════════════════════════════════════════════════════════
+# 数据装载
+# ══════════════════════════════════════════════════════════════════
+def load_data():
+    P = _P()
+    r = P._REDIS
+    out = {'ts': datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
+
+    raw = r.get('sm:ztpool')
+    if not raw:
+        out['error'] = '涨停池缺失（需先跑 refresh_ztpool）'
+        return out
+    zt = json.loads(raw)
+    out['date'] = zt.get('date')
+    out['zt'] = zt.get('items') or []
+
+    raw = r.get('sm:zbpool')
+    out['zb'] = (json.loads(raw).get('items') or []) if raw else []
+
+    quotes = {}
+    try:
+        for k, v in r.hgetall('sm:quotes').items():
+            kk = k.decode() if isinstance(k, bytes) else k
+            try:
+                quotes[kk] = json.loads(v)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    out['quotes'] = quotes
+
+    ind = {}
+    try:
+        for k, v in r.hgetall('sm:industry').items():
+            kk = k.decode() if isinstance(k, bytes) else k
+            ind[kk] = v.decode() if isinstance(v, bytes) else v
+    except Exception:
+        pass
+    out['industry'] = ind
+
+    out['hist'] = load_history(12)
+    return out
+
+
+def load_history(n=12):
+    """读 zt_history 最近 n 个交易日: {date: {code: limitCount}}"""
+    P = _P()
+    import sqlite3
+    out = {}
+    try:
+        c = sqlite3.connect('file:%s?mode=ro' % P.DB, uri=True)
+        rows = c.execute('SELECT date, data FROM zt_history ORDER BY date DESC LIMIT ?',
+                         (n,)).fetchall()
+        c.close()
+        for d, ds in rows:
+            d = str(d).replace('-', '')
+            if len(d) != 8:
+                continue
+            try:
+                arr = json.loads(ds)
+            except Exception:
+                continue
+            out[d] = {str(a.get('code')): _i(a.get('limitCount'), 1) for a in arr if a.get('code')}
+    except Exception:
+        pass
+    return out
+
+
+def snapshot_today():
+    """把当日涨停梯队写入 zt_history（后端自己写，不再依赖前端上报）"""
+    P = _P()
+    import sqlite3
+    raw = P._REDIS.get('sm:ztpool')
+    if not raw:
+        return 0, '涨停池缺失'
+    zt = json.loads(raw)
+    date = zt.get('date')
+    items = zt.get('items') or []
+    if not date or not items:
+        return 0, '无数据'
+    slim = [{'code': str(x.get('code')), 'limitCount': _i(x.get('limitCount'), 1),
+             'industry': x.get('industry') or '', 'seal': _f(x.get('seal'))} for x in items]
+    try:
+        with sqlite3.connect(P.DB, timeout=15) as c:
+            c.execute('CREATE TABLE IF NOT EXISTS zt_history (date TEXT PRIMARY KEY, data TEXT)')
+            c.execute('REPLACE INTO zt_history VALUES (?,?)',
+                      (date, json.dumps(slim, ensure_ascii=False)))
+        return len(slim), date
+    except Exception as e:
+        return 0, 'db error %s' % e
+
+
+# ══════════════════════════════════════════════════════════════════
+# Gate 0：情绪阶段
+# ══════════════════════════════════════════════════════════════════
+def gate0_sentiment(d):
+    zt, zb, quotes, hist = d['zt'], d['zb'], d['quotes'], d.get('hist') or {}
+    date = str(d.get('date') or '')
+
+    n_zt, n_zb = len(zt), len(zb)
+    break_rate = n_zb / (n_zt + n_zb) * 100 if (n_zt + n_zb) else 0.0
+    ladder = Counter(_i(x.get('limitCount'), 1) for x in zt)
+    max_board = max(ladder) if ladder else 0
+    n_lian = sum(v for k, v in ladder.items() if k >= 2)
+    n_hi = sum(v for k, v in ladder.items() if k >= 3)
+
+    # ── 晋级率：需要"上一个交易日"的梯队，且必须是紧邻的（数据断档就不算） ──
+    prev_dates = sorted([x for x in hist if x < date], reverse=True)
+    prev, prev_ok = {}, False
+    if prev_dates:
+        try:
+            d0 = datetime.strptime(date, '%Y%m%d')
+            d1 = datetime.strptime(prev_dates[0], '%Y%m%d')
+            # 相隔 ≤5 个自然日才算"上一个交易日"（覆盖周末+短假）；更早说明断档
+            prev_ok = (d0 - d1).days <= 5
+        except Exception:
+            prev_ok = False
+        if prev_ok:
+            prev = hist[prev_dates[0]]
+    promo, premium = None, None
+    if prev:
+        cur = {str(x.get('code')): _i(x.get('limitCount'), 1) for x in zt}
+        base = [c for c, lc in prev.items() if lc == 1]
+        if base:
+            ok = sum(1 for c in base if cur.get(c, 0) >= 2)
+            promo = ok * 100.0 / len(base)          # 首板→2板 晋级率
+        # 昨日涨停今日溢价
+        chs = []
+        for c in prev:
+            q = quotes.get(c) or {}
+            ch = q.get('chg')
+            if ch is not None:
+                try:
+                    chs.append(float(ch))
+                except Exception:
+                    pass
+        if chs:
+            premium = sum(chs) / len(chs)
+
+    # ── 阶段判定（多因子打分，避免单指标误判）──
+    score = 0
+    if n_zt >= 100: score += 2
+    elif n_zt >= 60: score += 1
+    elif n_zt < 40: score -= 2
+    if max_board >= 6: score += 2
+    elif max_board >= 4: score += 1
+    elif max_board <= 2: score -= 1
+    if break_rate < 15: score += 2
+    elif break_rate < 25: score += 1
+    elif break_rate > 35: score -= 2
+    elif break_rate > 28: score -= 1
+    if n_lian >= 25: score += 2
+    elif n_lian >= 12: score += 1
+    elif n_lian <= 5: score -= 1
+    if promo is not None:
+        if promo >= 35: score += 2
+        elif promo >= 25: score += 1
+        elif promo < 12: score -= 2
+    if premium is not None:
+        if premium >= 2: score += 2
+        elif premium >= 0: score += 1
+        elif premium < -3: score -= 2
+
+    if score >= 7:
+        stage, pos, mode = '发酵期(主升)', 0.50, '锁仓龙头，加仓中军/首板补涨'
+    elif score >= 4:
+        stage, pos, mode = '启动期(试错)', 0.25, '首板/二板轻仓试错，确认后加仓'
+    elif score >= 2:
+        stage, pos, mode = '过渡期', 0.15, '观察为主，只做最强主线'
+    elif score >= -1:
+        stage, pos, mode = '高位分歧期', 0.15, '分批减仓，只留绝对龙头'
+    elif score >= -3:
+        stage, pos, mode = '退潮初期', 0.05, '减到极轻仓，不新开'
+    else:
+        stage, pos, mode = '冰点/退潮期', 0.00, '空仓。空仓是最高胜率的操作'
+
+    # 高潮期特判：涨停很多但连板高度回落 = 一致性耗尽，反而是减仓点
+    if n_zt >= 120 and max_board <= 3:
+        stage, pos, mode = '高潮(一致性耗尽)', 0.10, '分批止盈，不追高'
+
+    return {
+        'stage': stage, 'score': score,
+        'position_max': round(pos, 2), 'mode': mode,
+        'n_zt': n_zt, 'n_zb': n_zb, 'break_rate': round(break_rate, 1),
+        'max_board': max_board, 'n_lian': n_lian, 'n_hi': n_hi,
+        'ladder': dict(sorted(ladder.items(), reverse=True)),
+        'promotion': round(promo, 1) if promo is not None else None,
+        'promotion_ok': bool(prev_ok),
+        'premium': round(premium, 2) if premium is not None else None,
+        'prev_date': prev_dates[0] if (prev_dates and prev_ok) else None,
+        'prev_gap_note': (None if prev_ok else
+                          ('上一份梯队是 %s，与今日断档，晋级率/溢价率不计算'
+                           % (prev_dates[0] if prev_dates else '无'))),
+    }
+
+
+# ══════════════════════════════════════════════════════════════════
+# Gate 1：主线板块
+# ══════════════════════════════════════════════════════════════════
+def gate1_mainlines(zt, topn=3, min_zt=5):
+    by_ind = defaultdict(list)
+    for x in zt:
+        by_ind[x.get('industry') or '未分类'].append(x)
+
+    rows = []
+    for ind, arr in by_ind.items():
+        cnt = len(arr)
+        mx = max(_i(a.get('limitCount'), 1) for a in arr)
+        lian = sum(1 for a in arr if _i(a.get('limitCount'), 1) >= 2)
+        seal = sum(_f(a.get('seal')) for a in arr)
+        if cnt >= min_zt and lian >= 1:          # 硬条件：≥5家涨停 + 至少1只连板
+            score = cnt * 1.0 + mx * 2.0 + lian * 1.5 + (seal / 1e8) * 0.3
+            rows.append({'industry': ind, 'n_zt': cnt, 'max_board': mx,
+                         'n_lian': lian, 'seal_sum': round(seal / 1e8, 2),
+                         'score': round(score, 1)})
+    rows.sort(key=lambda r: -r['score'])
+    for i, r in enumerate(rows):
+        r['rank'] = i + 1
+        r['is_main'] = i < topn
+
+    excluded = [{'industry': ind, 'n_zt': len(arr),
+                 'max_board': max(_i(a.get('limitCount'), 1) for a in arr)}
+                for ind, arr in by_ind.items()
+                if not (len(arr) >= min_zt and any(_i(a.get('limitCount'), 1) >= 2 for a in arr))]
+    excluded.sort(key=lambda r: -r['n_zt'])
+    return {'all': rows, 'main': rows[:topn], 'excluded_count': len(excluded),
+            'by_ind': by_ind, 'excluded_top': excluded[:8]}
+
+
+# ══════════════════════════════════════════════════════════════════
+# Gate 2：龙头强度
+# ══════════════════════════════════════════════════════════════════
+def gate2_leaders(d, mainlines, min_board=2):
+    zt, quotes, by_ind = d['zt'], d['quotes'], mainlines['by_ind']
+    main_names = {m['industry'] for m in mainlines['main']}
+    out = []
+    for x in zt:
+        ind = x.get('industry') or ''
+        if ind not in main_names:
+            continue
+        lc = _i(x.get('limitCount'), 1)
+        if lc < min_board:                  # 赵老哥：一板看不出个毛
+            continue
+        code = str(x.get('code'))
+        q = quotes.get(code) or {}
+        seal_ratio = _f(x.get('sealRatio'))
+        fm = first_seal_minutes(x.get('firstTime'))
+        bc = _i(x.get('breakCount'))
+        ind_cnt = len(by_ind.get(ind) or [])
+        to = q.get('turnover')
+        to = float(to) if to is not None else None
+
+        s = 0.0
+        s += lc * 3.0                                  # 连板数
+        s += min(seal_ratio, 15) * 1.5                 # 封单占流通比（封顶防异常）
+        s += (1 - fm / 240.0) * 2.0                    # 越早封越强
+        s -= bc * 2.0                                  # 开板次数扣分
+        s += min(ind_cnt, 40) * 0.2                    # 板块带动性
+        pen = []
+        if to is not None:
+            if to < 5:
+                s -= 1.0; pen.append('缩量')
+            elif to > 60:
+                s -= 3.0; pen.append('死亡换手')
+
+        trade, tnote = tradeable_score(x, q)
+        out.append({
+            'code': code, 'name': x.get('name') or '', 'industry': ind,
+            'limit_count': lc, 'seal': round(_f(x.get('seal')) / 1e8, 2),
+            'seal_ratio': seal_ratio, 'first_time': x.get('firstTime'),
+            'first_min': fm, 'break_count': bc, 'ind_zt': ind_cnt,
+            'turnover': to, 'strength': round(s, 2),
+            'tradeable': trade, 'trade_note': tnote,
+            'price': q.get('price') or round(_f(x.get('price')) / 1000.0, 2),
+            'penalty': pen,
+        })
+    out.sort(key=lambda r: -r['strength'])
+    return out
+
+
+# ══════════════════════════════════════════════════════════════════
+# Gate 3+4：买点 + 可买性
+# ══════════════════════════════════════════════════════════════════
+def gate3_entries(sent, leaders, max_out=5):
+    stage = sent['stage']
+    pos_max = sent['position_max']
+    res = []
+    for L in leaders:
+        if len(res) >= max_out:
+            break
+        veto = None
+        entries = []
+
+        # ── 否决项（陈小群铁律）──
+        if L['turnover'] is not None and L['turnover'] > 60:
+            veto = '换手 %.0f%% 死亡换手，不碰' % L['turnover']
+        elif L['tradeable'] <= 0.0:
+            veto = L['trade_note'] or '买不到'
+        elif L['seal_ratio'] <= 0.3:
+            veto = '封单占流通仅 %.2f%%，封板不坚决' % L['seal_ratio']
+
+        if not veto:
+            to = L['turnover']
+            lc = L['limit_count']
+
+            # ① 二板定龙头（赵老哥核心）：2板 + 早封 + 封单占比够 + 换手健康
+            if (lc == 2 and L['first_min'] <= 30 and L['seal_ratio'] >= 1.0
+                    and to is not None and 5 <= to <= 35 and L['break_count'] == 0):
+                entries.append({
+                    'type': '二板定龙头',
+                    'trigger': '次日竞价不低开(-2%以内)，开盘后不破前日均价即可介入',
+                    'invalid': '竞价低开超2%，或开盘即放量下杀破前低',
+                    'note': '开盘%d分封板、封单占比%.2f%%、换手%.0f%%=充分换手，是标准二板确认'
+                            % (L['first_min'], L['seal_ratio'], to),
+                    'weight': 1.0,
+                })
+
+            # ② 弱转强打板：昨日分歧/烂板 → 明日竞价翻红+放量
+            if L['break_count'] >= 1:
+                entries.append({
+                    'type': '弱转强打板',
+                    'trigger': '竞价涨幅>0 且 竞价量≥前日同期3倍，开盘5分钟内拉到+7%以上',
+                    'invalid': '竞价低开、或开盘10分钟站不上+3%',
+                    'note': '昨日开板%d次=分歧，弱转强形态' % L['break_count'],
+                    'weight': 0.95,
+                })
+
+            # ③ 分歧低吸：龙头 + 缩量 + 回踩
+            if lc >= 3 and to is not None and to < 10:
+                entries.append({
+                    'type': '分歧低吸',
+                    'trigger': '盘中回踩5日线/前日均价，缩量止跌且有大单承接',
+                    'invalid': '放量跌破前低，或板块出现批量炸板',
+                    'note': '换手仅%.0f%%=缩量止跌，龙头首次大分歧的典型' % to,
+                    'weight': 0.9,
+                })
+
+            # ④ 首板试错：只在启动期，且封单必须坚决
+            if stage.startswith('启动') and lc == 1 and L['seal_ratio'] >= 1.0:
+                entries.append({
+                    'type': '启动期首板试错',
+                    'trigger': '次日不炸板且板块继续发酵（板块内再出2家以上涨停）',
+                    'invalid': '次日炸板，或板块无一进二',
+                    'note': '启动期首板，封单占比%.2f%%，轻仓试错' % L['seal_ratio'],
+                    'weight': 0.6,
+                })
+
+            # ⑤ 发酵期锁仓/加仓提示
+            if stage.startswith('发酵') and lc >= 3:
+                entries.append({
+                    'type': '锁仓/加仓',
+                    'trigger': '已持有则锁仓；未持有则等回踩不破5日线再加，不追高',
+                    'invalid': '缩量加速后炸板，或板块跟风批量下跌',
+                    'note': '发酵期龙头加速段，追高性价比低',
+                    'weight': 0.5,
+                })
+
+        item = dict(L)
+        item['veto'] = veto
+        item['entries'] = entries
+        item['position'] = round(min(pos_max / max(1, max_out), 0.30), 2) if entries else 0.0
+        px = L.get('price')
+        if px:
+            item['stop_loss'] = round(float(px) * 0.95, 2)
+            item['stop_note'] = '-5% 铁律止损'
+        res.append(item)
+    return res
+
+
+# ══════════════════════════════════════════════════════════════════
+# 总入口
+# ══════════════════════════════════════════════════════════════════
+def build_plan(write_snapshot=True):
+    t0 = time.time()
+    d = load_data()
+    if d.get('error'):
+        return {'ok': False, 'error': d['error'], 'version': VERSION}
+
+    snap = None
+    if write_snapshot:
+        try:
+            n, dt = snapshot_today()
+            snap = {'count': n, 'date': dt}
+            d['hist'] = load_history(12)
+        except Exception as e:
+            snap = {'error': str(e)}
+
+    sent = gate0_sentiment(d)
+    ml = gate1_mainlines(d['zt'])
+    leaders = gate2_leaders(d, ml)
+    entries = gate3_entries(sent, leaders)
+
+    actionable = [x for x in entries if x.get('entries') and not x.get('veto')]
+    rejected = [x for x in entries if x.get('veto')]
+
+    # 一句话结论
+    if sent['position_max'] <= 0:
+        verdict = '今日空仓：%s。空仓是最高胜率的操作。' % sent['stage']
+    elif not actionable:
+        verdict = '今日不出手：%s，但主线里没有符合买点的标的。宁缺勿滥。' % sent['stage']
+    else:
+        verdict = '%s，仓位≤%.0f%%，可执行 %d 只（见下）' % (
+            sent['stage'], sent['position_max'] * 100, len(actionable))
+
+    return {
+        'ok': True, 'version': VERSION,
+        'ts': d['ts'], 'date': d.get('date'),
+        'elapsed_ms': int((time.time() - t0) * 1000),
+        'verdict': verdict,
+        'sentiment': sent,
+        'mainlines': {'main': ml['main'], 'top8': ml['all'][:8],
+                      'excluded_count': ml['excluded_count'],
+                      'excluded_top': ml['excluded_top']},
+        'leaders': leaders[:12],
+        'entries': entries,
+        'actionable': actionable,
+        'rejected': rejected,
+        'snapshot': snap,
+    }
+
+
+if __name__ == '__main__':
+    import sys
+    plan = build_plan(write_snapshot='--no-snapshot' not in sys.argv)
+    print(json.dumps(plan, ensure_ascii=False, indent=1)[:6000])

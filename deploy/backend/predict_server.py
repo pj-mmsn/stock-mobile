@@ -241,7 +241,7 @@ def _zt_pool_em(date_str):
     # 降级：东财 push2ex 涨停池（前端同款接口，国内节点快）
     try:
         ut = '7eea3edcaed734bea9cbfc24409ed989'
-        d = fetch(f'https://push2ex.eastmoney.com/getTopicZTPool?ut={ut}&dpt=wz.ztzt&Pageindex=0&pagesize=400&sort=fbt%3Aasc&date={date_str}')
+        d = fetch(f'https://push2ex.eastmoney.com/getTopicZTPool?ut={ut}&dpt=wz.ztzt&Pageindex=0&pagesize=1000&sort=fbt%3Aasc&date={date_str}')
         pool = (d or {}).get('data') or {}
         rows = pool.get('pool') or []
         if rows:
@@ -1840,7 +1840,7 @@ def _zb_pool_em(date_str):
     失败/404 返回 None → env_temperature 标注炸板率暂缺"""
     try:
         ut = '7eea3edcaed734bea9cbfc24409ed989'
-        d = fetch(f'https://push2ex.eastmoney.com/getTopicZBPool?ut={ut}&dpt=wz.ztzt&Pageindex=0&pagesize=400&sort=fbt%3Aasc&date={date_str}',
+        d = fetch(f'https://push2ex.eastmoney.com/getTopicZBPool?ut={ut}&dpt=wz.ztzt&Pageindex=0&pagesize=1000&sort=fbt%3Aasc&date={date_str}',
                   retries=1, timeout=10)
         pool = (d or {}).get('data') or {}
         return pool.get('pool') or []
@@ -5529,6 +5529,29 @@ def api_ping():
     return jsonify({'ok': True})
 
 # 前端数据直连被拦截时的兜底代理（仅允许行情域名，防止被滥用）
+@app.route('/api/playbook')
+def api_playbook():
+    """A股短线作战计划（四层漏斗：情绪阶段 → 主线板块 → 龙头强度 → 买点/可买性）
+
+    与旧「预测名单」的根本区别：
+      - 不预测涨跌，只描述当前市场结构 + 明确的触发条件
+      - 不符合条件时明确返回"今日不做"，而不是硬凑名单
+      - 每个标的都带「失效条件」，让用户知道什么情况下不该买
+    query: snapshot=0 可关闭当日梯队落库（只读模式）
+    """
+    try:
+        import playbook
+        write = request.args.get('snapshot', '1') != '0'
+        return jsonify(playbook.build_plan(write_snapshot=write))
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return jsonify({'ok': False, 'error': str(e)}), 500
+
+
+# /api/proxy 熔断状态：host -> {'cnt': 连续失败次数, 'until': 冷却截止时间戳}
+_PROXY_STATE = {}
+
 @app.route('/api/proxy')
 def api_proxy():
     url = request.args.get('url', '')
@@ -5547,20 +5570,36 @@ def api_proxy():
             return jsonify({'error': 'url not allowed'}), 400
     except Exception:
         return jsonify({'error': 'url not allowed'}), 400
-    last_err = None
-    for _attempt in range(2):  # 东财偶发 502：重试一次再报错，避免前端误报"服务器连接失败"
-        try:
-            req = urllib.request.Request(url, headers={
-                'Referer': 'https://finance.sina.com.cn',
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-            })
-            with urllib.request.urlopen(req, timeout=12) as r:
-                data = r.read()
-                ctype = r.headers.get('Content-Type', 'application/json')
-            return app.response_class(data, content_type=ctype)
-        except Exception as e:
-            last_err = e
-            time.sleep(0.6)
+    # ★ 2026-10-19 修复「股票数据没了」：
+    #   原实现 timeout=12 × 重试2次 + sleep0.6 = 最坏 **24.6 秒**占住一个 worker，
+    #   而前端是 AbortSignal.timeout(8s)。nginx 日志实测：191 个请求里 38 个 499（客户端放弃），
+    #   几乎全是本接口打 push2delay.eastmoney.com（该源早已 502）。
+    #   gunicorn 只有 2 个 worker → 2 个并发失败 = 整个 App 冻结 25 秒。
+    #   改为：单次 3 秒超时 + 同 host 连续失败 3 次熔断 60 秒（冷却期直接秒回 502）。
+    now = time.time()
+    st = _PROXY_STATE.get(host) or {}
+    if now < st.get('until', 0):
+        return jsonify({'error': 'upstream %s temporarily disabled (circuit open)' % host}), 502
+    if st.get('until') and now >= st.get('until'):
+        _PROXY_STATE.pop(host, None)
+        st = {}
+
+    try:
+        req = urllib.request.Request(url, headers={
+            'Referer': 'https://finance.sina.com.cn',
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+        })
+        with urllib.request.urlopen(req, timeout=3) as r:
+            data = r.read()
+            ctype = r.headers.get('Content-Type', 'application/json')
+        _PROXY_STATE.pop(host, None)          # 成功即清零
+        return app.response_class(data, content_type=ctype)
+    except Exception as e:
+        last_err = e
+
+    cnt = (st.get('cnt') or 0) + 1
+    until = (now + 60.0) if cnt >= 3 else 0.0
+    _PROXY_STATE[host] = {'cnt': cnt if not until else 3, 'until': until}
     return jsonify({'error': str(last_err)}), 502
 
 # ========== 全市场实时快照（Redis 定时刷新——前端只读后端） ==========
@@ -5818,7 +5857,7 @@ def refresh_ztpool():
     ut = '7eea3edcaed734bea9cbfc24409ed989'
     # 涨停池（东财 push2ex——字段与前端 _fetchZTPool 完全一致）
     try:
-        d = fetch(f'https://push2ex.eastmoney.com/getTopicZTPool?ut={ut}&dpt=wz.ztzt&Pageindex=0&pagesize=400&sort=fbt%3Aasc&date={today}')
+        d = fetch(f'https://push2ex.eastmoney.com/getTopicZTPool?ut={ut}&dpt=wz.ztzt&Pageindex=0&pagesize=1000&sort=fbt%3Aasc&date={today}')
         pool = ((d or {}).get('data') or {}).get('pool') or []
         if pool:
             items = [{
@@ -5830,20 +5869,20 @@ def refresh_ztpool():
                 'sealRatio': (round(r['fund'] / r['ltsz'] * 100, 1) if r.get('fund') and r.get('ltsz') else None),
             } for r in pool]
             _REDIS.set('sm:ztpool', json.dumps({'items': items, 'total': len(items),
-                                                'updated': now_cst().isoformat(), 'date': today}, ensure_ascii=False), ex=7200)
+                                                'updated': now_cst().isoformat(), 'date': today}, ensure_ascii=False), ex=86400 * 4)
         else:
             print('[ZTPOOL] 涨停池为空（非交易时段或接口异常——保留旧缓存）')
     except Exception as e:
         print(f'[ZTPOOL ERR] {e}')
     # 炸板池
     try:
-        d = fetch(f'https://push2ex.eastmoney.com/getTopicZBPool?ut={ut}&dpt=wz.ztzt&Pageindex=0&pagesize=200&sort=zbc%3Adesc&date={today}')
+        d = fetch(f'https://push2ex.eastmoney.com/getTopicZBPool?ut={ut}&dpt=wz.ztzt&Pageindex=0&pagesize=1000&sort=zbc%3Adesc&date={today}')
         pool = ((d or {}).get('data') or {}).get('pool') or []
         if pool:
             items = [{'code': str(r.get('c', '')), 'name': r.get('n', ''), 'price': r.get('p'),
                       'change_pct': r.get('zdp'), 'breakCount': int(r.get('zbc', 0) or 0)} for r in pool]
             _REDIS.set('sm:zbpool', json.dumps({'items': items, 'total': len(items),
-                                                'updated': now_cst().isoformat(), 'date': today}, ensure_ascii=False), ex=7200)
+                                                'updated': now_cst().isoformat(), 'date': today}, ensure_ascii=False), ex=86400 * 4)
     except Exception as e:
         print(f'[ZBPOOL ERR] {e}')
     return 0
