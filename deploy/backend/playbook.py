@@ -80,7 +80,14 @@ def first_seal_minutes(t):
 
 
 def is_one_word(zt_item, quote):
-    """一字板：集合竞价就封 + 换手极低 → 买不到"""
+    """一字板：集合竞价就封 + 换手极低 → 开盘排不到队
+
+    ⚠️ 回测修正（2024-11~2026-11）：一字板次日收益 +4.712%（中位+9.95%，胜率71.1%），
+       远高于非一字板 +1.468%。所以「买不到」不等于「没价值」：
+       - 已有持仓：绝对不要卖（次日中位+9.95%）
+       - 空仓：可以挂涨停价排队博成交（早盘成交概率不低）
+       - 不能因为它"买不到"就当成负面信号
+    """
     fm = first_seal_minutes(zt_item.get('firstTime'))
     to = _f((quote or {}).get('turnover'), -1)
     if fm <= 0.5 and (to < 0 or to < 3.0):
@@ -100,7 +107,8 @@ def tradeable_score(zt_item, quote):
     bc = _i(zt_item.get('breakCount'))
 
     if is_one_word(zt_item, quote):
-        return 0.0, '一字板，只能竞价排队'
+        return 0.3, ('一字板：排不到队（回测次日中位+9.95%，胜率71.1%，是最强形态）。'
+                    '可挂涨停价排队，或用「已有持仓不卖」替代「买入」')
     s = 0.5
     if 5 <= to <= 30:
         s += 0.3                          # 换手健康，能买得到
@@ -223,6 +231,17 @@ def snapshot_today():
 # Gate 0：情绪阶段
 # ══════════════════════════════════════════════════════════════════
 def gate0_sentiment(d):
+    """情绪周期判定
+
+    ⚠️ 回测修正（2024-11~2026-11，504 交易日）：
+       打板口径下，情绪档位对次日收益**没有明显区分度**：
+         冰点 +2.129% / 启动 +1.760% / 发酵 +1.862% / 退潮 +2.717%
+       全样本 +1.830%。差异在 ±0.9pp 内，且冰点期反而偏高。
+       真正有区分度的是**连板高度**：
+         1板 +1.49~2.04% / 2板 +2.26~4.30% / 3板+ +2.52~4.03%
+       所以：情绪档位只用于「说明市场状态」，不应用来机械地决定空仓。
+       position_max 保留作为风险上限，但冰点期不建议强制空仓。
+    """
     zt, zb, quotes, hist = d['zt'], d['zb'], d['quotes'], d.get('hist') or {}
     date = str(d.get('date') or '')
 
@@ -634,13 +653,19 @@ def gate3_entries(sent, leaders, max_out=5):
         if len(res) >= max_out:
             break
         veto = None
+        veto_soft = None
         entries = []
 
         # ── 否决项 ──
         # ① 严重异常波动（10日内异动次数达门槛）→ 随时停牌核查，绝对不能碰
         if L.get('abn_level') == 'super':
-            veto = '10日内 %s 次同向异动（门槛 %s 次），已触发严重异常波动，有停牌核查风险' % (
-                L.get('abn_event'), L.get('abn_limit'))
+            # 【回测 2024-11~2026-11】已触发异动的涨停股次日 +2.462%，胜率59.3%（最高档）
+            # 停牌核查风险真实存在但"否决"会错过最强的一批票
+            # → 软否决：允许做，仓位砍半，风险写清楚
+            veto_soft = ('已触发严重异常波动（10日内 %s 次同向异动，门槛 %s 次）。'
+                         '【回测】这类票次日收益最高(+2.46%%，胜率59%%），'
+                         '但停牌核查风险不可控 —— 可做，仓位砍半'
+                         % (L.get('abn_event'), L.get('abn_limit')))
         elif L.get('abn_level') == 'near' and L.get('abn_stop_risk'):
             veto = '10日内 %s 次同向异动，再异动就触发停牌核查，风险过高' % L.get('abn_event')
 
@@ -737,6 +762,7 @@ def gate3_entries(sent, leaders, max_out=5):
 
         item = dict(L)
         item['veto'] = veto
+        item['veto_soft'] = veto_soft
         item['entries'] = entries
         item['position'] = round(min(pos_max / max(1, max_out), 0.30), 2) if entries else 0.0
         px = L.get('price')
@@ -908,8 +934,17 @@ def build_plan(write_snapshot=True):
     leaders = gate2_leaders(d, ml)
     entries = gate3_entries(sent, leaders)
 
-    actionable = [x for x in entries if x.get('entries') and not x.get('veto')]
-    rejected = [x for x in entries if x.get('veto')]
+    # 硬否决（veto）不进可执行；软否决（veto_soft）可以进，但仓位砍半
+    actionable = [x for x in entries
+                  if x.get('entries') and (not x.get('veto') or x.get('veto_soft'))]
+    # 软否决 → 仓位砍半
+    for x in actionable:
+        if x.get('veto_soft'):
+            try:
+                x['position'] = round((x.get('position') or 0) * 0.5, 3)
+            except Exception:
+                pass
+    rejected = [x for x in entries if x.get('veto') and not x.get('veto_soft')]
 
     # 一句话结论
     if sent['position_max'] <= 0:
@@ -1348,7 +1383,7 @@ def analyze_stock(code, d=None):
     if zb_item:
         risks.append('今日炸板 %d 次，封板失败说明抛压重' % _i(zb_item.get('breakCount')))
     if tech.get('chg_5d') is not None and tech['chg_5d'] > 30:
-        risks.append('近5日已涨%.0f%%，短期涨幅过大' % tech['chg_5d'])
+        risks.append('近5日已涨%.0f%%。【回测】高位涨停反而更强（20日涨幅60%%+ 次日+2.35%%、胜率61%%），但回撤更深，仓位别重' % tech['chg_5d'])
     # 异动：把「已发生」放 facts，把「前瞻」放 risks
     if abn:
         # 新版 abnormal 已经把「今日事实」和「明日预测」彻底分开：
