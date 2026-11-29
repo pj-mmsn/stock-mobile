@@ -23,3 +23,4 @@
 30 16 * * 1-5 /opt/stock-mobile/run_cron.sh "import momentum; print(momentum.refresh_momentum())" 900
 15 8 * * 1-5 /opt/stock-mobile/run_cron.sh "import momentum; print(momentum.refresh_momentum())" 900
 25 15 * * 1-5 /opt/stock-mobile/run_cron.sh "import concepts; print(concepts.snapshot_concept_history(None))" 300
+55 15 * * 1-5 /opt/stock-mobile/run_cron.sh "import kline_fix; print(kline_fix.fix_kline_close())" 600
