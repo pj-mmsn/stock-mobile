@@ -3,6 +3,9 @@ import { ref, onMounted, onUnmounted } from 'vue'
 import { getPlan, fmtNum } from '../api'
 import { openStock } from '../sheet'
 import StageCard from '../components/StageCard.vue'
+import HotList from '../components/HotList.vue'
+import AbnormalWatch from '../components/AbnormalWatch.vue'
+import LhbFlow from '../components/LhbFlow.vue'
 import ConceptBoard from '../components/ConceptBoard.vue'
 import Ladder from '../components/Ladder.vue'
 import SectorList from '../components/SectorList.vue'
@@ -86,7 +89,7 @@ function metricCls(n, hi, lo) {
       <!-- ① 情绪阶段 -->
       <StageCard :s="plan.sentiment" :verdict="plan.verdict" />
 
-      <!-- ② 今日可做（首屏必须直接看到，不能让用户滚 4 屏找"见下"）-->
+      <!-- ② 今日可做（首屏直接给答案）-->
       <div class="card todo">
         <div class="card-hd">
           ⚔️ 今日可做
@@ -126,7 +129,16 @@ function metricCls(n, hi, lo) {
         </div>
       </div>
 
-      <!-- ③ 主线概念 -->
+      <!-- ③ 热门股（用户第一眼想看的：今天哪些票在涨）-->
+      <HotList :mx="plan.momentum" @open="openStock" />
+
+      <!-- ④ 异动监控（监管风险：卡异动 / 停牌核查）-->
+      <AbnormalWatch :mx="plan.momentum" @open="openStock" />
+
+      <!-- ⑤ 龙虎榜资金（今天大资金在买什么）-->
+      <LhbFlow :flow="plan.lhb_flow" @open="openStock" />
+
+      <!-- ⑥ 主线概念 -->
       <ConceptBoard
         :concepts="plan.concepts ? plan.concepts.main : []"
         :total="plan.concepts ? plan.concepts.total : 0"
@@ -134,7 +146,7 @@ function metricCls(n, hi, lo) {
         @open="openStock"
       />
 
-      <!-- ④ 可执行明细（买点条件/失效条件）-->
+      <!-- ⑥ 买点明细 -->
       <div v-if="plan.actionable.length" class="card">
         <div class="card-hd">📋 买点明细<span class="spacer" /><span class="tag">Gate 3+4</span></div>
         <div class="card-bd">
@@ -142,7 +154,7 @@ function metricCls(n, hi, lo) {
         </div>
       </div>
 
-      <!-- ⑤ 龙头强度 -->
+      <!-- ⑦ 龙头强度 -->
       <div v-if="plan.leaders.length" class="card">
         <div class="card-hd">
           👑 龙头强度
@@ -161,7 +173,7 @@ function metricCls(n, hi, lo) {
         </div>
       </div>
 
-      <!-- ⑥ 情绪指标 -->
+      <!-- ⑧ 情绪指标 -->
       <div class="card">
         <div class="card-hd">
           📊 情绪指标
@@ -209,7 +221,7 @@ function metricCls(n, hi, lo) {
         </div>
       </div>
 
-      <!-- ⑦ 行业（辅助）-->
+      <!-- ⑨ 行业（辅助）-->
       <SectorList
         :main="plan.mainlines.main"
         :excluded-count="plan.mainlines.excluded_count"

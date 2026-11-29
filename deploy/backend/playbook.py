@@ -348,6 +348,85 @@ def concepts_of(code, cc_data=None):
 
 
 # ══════════════════════════════════════════════════════════════════
+# 动量/异动缓存（进程内 60s）
+# ══════════════════════════════════════════════════════════════════
+_MOM_CACHE = {'at': 0.0, 'data': None}
+
+
+def _momentum_map():
+    """{code: momentum_record}，带 60 秒进程内缓存"""
+    import time as _t
+    if _MOM_CACHE['data'] is not None and (_t.time() - _MOM_CACHE['at']) < 60:
+        return _MOM_CACHE['data']
+    try:
+        import momentum as MOM
+        m = MOM.load_momentum()
+    except Exception:
+        m = {}
+    _MOM_CACHE['data'] = m
+    _MOM_CACHE['at'] = _t.time()
+    return m
+
+
+def momentum_watch(topn=12, nearn=10):
+    """热门股榜 + 异动监控
+
+    热门股 = 趋势分最高的非涨停股（涨停股已在别处展示）
+    异动监控 = 临近异动阈值（卡异动）+ 已达严重异动（停牌核查风险）
+    """
+    store = _momentum_map()
+    if not store:
+        return {'available': False, 'hot': [], 'near': [], 'super': [], 'counts': {}}
+
+    zt_codes = set()
+    try:
+        raw = _P()._REDIS.get('sm:ztpool')
+        if raw:
+            zt = json.loads(raw)
+            zt_codes = {str(x.get('code')) for x in (zt.get('items') or [])}
+    except Exception:
+        pass
+
+    hot, near, sup = [], [], []
+    for code, r in store.items():
+        ab = r.get('abn') or {}
+        lv = ab.get('level') or 'safe'
+        item = {
+            'code': code, 'name': r.get('name') or '',
+            'chg': r.get('chg'), 'chg5': r.get('chg5'), 'chg20': r.get('chg20'),
+            'amt': r.get('amt'), 'turnover': r.get('turnover'),
+            'score': r.get('score'),
+            'level': lv,
+            'chg3': ab.get('chg3'), 'headroom_3d': ab.get('headroom_3d'),
+            'event_count': ab.get('event_count'),
+            'event_limit': ab.get('event_limit'),
+            'stop_risk': bool(ab.get('stop_risk')),
+            'in_zt': code in zt_codes,
+        }
+        if lv in ('super',):
+            sup.append(item)
+        elif lv == 'near':
+            near.append(item)
+        # 热门股：有趋势且成交够，不限是否涨停（涨停股也列出，标注）
+        if _f(r.get('amt')) >= 3 and _f(r.get('chg20'), -999) >= 15:
+            hot.append(item)
+
+    hot.sort(key=lambda r: -_f(r.get('score')))
+    near.sort(key=lambda r: _f(r.get('headroom_3d'), 999))
+    sup.sort(key=lambda r: -(_f(r.get('event_count')) or 0))
+
+    return {
+        'available': True,
+        'hot': hot[:topn],
+        'near': near[:nearn],
+        'super': sup[:topn],
+        'counts': {
+            'hot': len(hot), 'near': len(near), 'super': len(sup),
+        },
+    }
+
+
+# ══════════════════════════════════════════════════════════════════
 # Gate 1：主线板块
 # ══════════════════════════════════════════════════════════════════
 def gate1_mainlines(zt, topn=3, min_zt=5):
@@ -417,6 +496,12 @@ def gate2_leaders(d, mainlines, min_board=2):
                 s -= 3.0; pen.append('死亡换手')
 
         trade, tnote = tradeable_score(x, q)
+
+        # 异动状态（严重异动要否决）
+        mmap = _momentum_map()
+        mr = mmap.get(code) or {}
+        mab = mr.get('abn') or {}
+
         out.append({
             'code': code, 'name': x.get('name') or '', 'industry': ind,
             'limit_count': lc, 'seal': round(_f(x.get('seal')) / 1e8, 2),
@@ -426,6 +511,12 @@ def gate2_leaders(d, mainlines, min_board=2):
             'tradeable': trade, 'trade_note': tnote,
             'price': q.get('price') or round(_f(x.get('price')) / 1000.0, 2),
             'penalty': pen,
+            'abn_level': mab.get('level') or 'safe',
+            'abn_event': mab.get('event_count'),
+            'abn_limit': mab.get('event_limit'),
+            'abn_stop_risk': bool(mab.get('stop_risk')),
+            'abn_risks': mab.get('risks') or [],
+            'chg20': mr.get('chg20'),
         })
     out.sort(key=lambda r: -r['strength'])
     return out
@@ -444,12 +535,20 @@ def gate3_entries(sent, leaders, max_out=5):
         veto = None
         entries = []
 
-        # ── 否决项（陈小群铁律）──
-        if L['turnover'] is not None and L['turnover'] > 60:
+        # ── 否决项 ──
+        # ① 严重异常波动（10日内异动次数达门槛）→ 随时停牌核查，绝对不能碰
+        if L.get('abn_level') == 'super':
+            veto = '10日内 %s 次同向异动（门槛 %s 次），已触发严重异常波动，有停牌核查风险' % (
+                L.get('abn_event'), L.get('abn_limit'))
+        elif L.get('abn_level') == 'near' and L.get('abn_stop_risk'):
+            veto = '10日内 %s 次同向异动，再异动就触发停牌核查，风险过高' % L.get('abn_event')
+
+        # ② 陈小群铁律
+        if not veto and L['turnover'] is not None and L['turnover'] > 60:
             veto = '换手 %.0f%% 死亡换手，不碰' % L['turnover']
-        elif L['tradeable'] <= 0.0:
+        elif not veto and L['tradeable'] <= 0.0:
             veto = L['trade_note'] or '买不到'
-        elif L['seal_ratio'] <= 0.3:
+        elif not veto and L['seal_ratio'] <= 0.3:
             veto = '封单占流通仅 %.2f%%，封板不坚决' % L['seal_ratio']
 
         if not veto:
@@ -541,6 +640,13 @@ def build_plan(write_snapshot=True):
     sent = gate0_sentiment(d)
     ml = gate1_mainlines(d['zt'])
     cc_data = gate1_concepts(d)
+    mwatch = momentum_watch()
+    lhb_flow = None
+    try:
+        import lhb as LHB_FLOW
+        lhb_flow = LHB_FLOW.daily_flow_summary(topn=8)
+    except Exception:
+        lhb_flow = None
     leaders = gate2_leaders(d, ml)
     entries = gate3_entries(sent, leaders)
 
@@ -567,6 +673,8 @@ def build_plan(write_snapshot=True):
             'excluded_count': ml['excluded_count'],
             'excluded_top': ml['excluded_top'],
         },
+        'momentum': mwatch,
+        'lhb_flow': lhb_flow,
         'concepts': {
             'available': cc_data is not None,
             'main': (cc_data['main'] if cc_data else []),
@@ -804,6 +912,16 @@ def analyze_stock(code, d=None):
     except Exception:
         pass
 
+    # ── 龙虎榜席位（T+1 数据：说明昨天买这只票的是谁）──
+    lhb_data = None
+    lhb_an = None
+    try:
+        import lhb as LHB
+        lhb_data = LHB.get_stock_lhb(code)
+        lhb_an = LHB.analyze_lhb(code)      # 多日：机构/游资连续买卖
+    except Exception:
+        lhb_an = None
+
     # ── 角色判定（打板线 + 趋势线，两条腿）──
     c20 = _f((mom or {}).get('chg20'), 0)
     c5 = _f((mom or {}).get('chg5'), 0)
@@ -831,6 +949,9 @@ def analyze_stock(code, d=None):
     elif c20 >= 50 or (mom_score >= 80 and c20 >= 30):
         # ⭐ 关键修正：不涨停但持续大涨 = 趋势龙头
         role = '趋势龙头（主升浪）'
+        # 机构连续净买的，标注资金性质
+        if lhb_an and lhb_an.get('inst_streak', 0) >= 2:
+            role += ' · 机构连续%d日买入' % lhb_an['inst_streak']
     elif c20 >= 20:
         role = '趋势股（中等强度）'
     elif mom_score >= 50:
@@ -875,13 +996,6 @@ def analyze_stock(code, d=None):
     else:
         verdict, level = '非热点：既没涨停也不在趋势里，不在短线射程内', 'info'
 
-    # ── 龙虎榜席位（T+1 数据：说明昨天买这只票的是谁）──
-    lhb_data = None
-    try:
-        import lhb as LHB
-        lhb_data = LHB.get_stock_lhb(code)
-    except Exception:
-        lhb_data = None
 
     # ── 所属概念（含每个概念当日强度）──
     my_concepts = []
@@ -954,6 +1068,15 @@ def analyze_stock(code, d=None):
         'abnormal': abn,
         'concepts': my_concepts,
         'lhb': lhb_data,
+        'lhb_analysis': None if not lhb_an else {
+            'days': lhb_an['days'],
+            'inst_net': lhb_an['inst_net'],
+            'hot_net': lhb_an['hot_net'],
+            'retail_net': lhb_an['retail_net'],
+            'inst_streak': lhb_an['inst_streak'],
+            'hot_streak': lhb_an['hot_streak'],
+            'verdict': lhb_an['verdict'],
+        },
         'history': {'appearances': hist_cnt, 'max_board': hist_max},
         'verdict': verdict,
         'risks': risks,

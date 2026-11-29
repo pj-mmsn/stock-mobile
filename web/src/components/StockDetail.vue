@@ -75,8 +75,8 @@ function aboveList(t) {
     <!-- ④ 概念 -->
     <ConceptList :concepts="d.concepts || []" />
 
-    <!-- ⑤ 龙虎榜 -->
-    <LhbCard :lhb="d.lhb" />
+    <!-- ⑤ 龙虎榜（单日 + 多日机构/游资连续买卖）-->
+    <LhbCard :lhb="d.lhb" :analysis="d.lhb_analysis" />
 
     <!-- ⑥ 涨停梯队（只有涨停/炸板股才显示）-->
     <div v-if="d.limits.is_zt || d.limits.is_zb" class="card">

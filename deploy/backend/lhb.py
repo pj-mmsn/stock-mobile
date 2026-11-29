@@ -252,3 +252,188 @@ if __name__ == '__main__':
         for code, s in list(all_lhb.items())[:5]:
             print('  %s %-10s 净%+.0f万  类型: %s' % (
                 code, s.get('name') or '', (s.get('net_total') or 0) / 1e4, s.get('types')))
+
+
+# ══════════════════════════════════════════════════════════════
+# 多日历史：机构/游资连续买卖分析
+# ══════════════════════════════════════════════════════════════
+def _recent_trade_days(n=6):
+    """最近 n 个交易日（YYYY-MM-DD）"""
+    import importlib
+    from datetime import datetime, timedelta
+    P = importlib.import_module('predict_server')
+    out = []
+    d = datetime.now()
+    for _ in range(n * 3):
+        if len(out) >= n:
+            break
+        try:
+            if P.is_trade_day(d):
+                out.append(d.strftime('%Y-%m-%d'))
+        except Exception:
+            pass
+        d = d - timedelta(days=1)
+    return out
+
+
+def refresh_lhb_history(days=6):
+    """拉近 N 日龙虎榜 → sm:lhb_hist（按股票聚合）
+
+    存储：sm:lhb_hist  hash  code → JSON[{date, types, net_total, top_seats}]
+    """
+    import importlib
+    P = importlib.import_module('predict_server')
+    dates = _recent_trade_days(days)
+    hist = {}          # code -> [record]
+    got = 0
+    for dt in dates:
+        try:
+            raw = fetch_lhb(dt)
+        except Exception:
+            continue
+        if not raw:
+            continue
+        got += 1
+        for code, item in raw.items():
+            summ = summarize(item)
+            if not summ.get('has_real_seat'):
+                continue
+            rec = {
+                'date': dt,
+                'name': item.get('name') or '',
+                'change_pct': item.get('change_pct'),
+                'types': summ['types'],
+                'net_total': summ['net_total'],
+                'n_seats': summ['n_seats'],
+                'top': [{'seat': x['seat'], 'type': x['type'], 'net': x['net']}
+                        for x in (summ.get('seats') or [])[:5]],
+            }
+            hist.setdefault(code, []).append(rec)
+
+    if P._REDIS is not None and hist:
+        pipe = P._REDIS.pipeline()
+        pipe.delete('sm:lhb_hist')
+        items = list(hist.items())
+        for i in range(0, len(items), 500):
+            chunk = dict(items[i:i + 500])
+            pipe.hset('sm:lhb_hist', mapping={
+                k: json.dumps(v, ensure_ascii=False) for k, v in chunk.items()})
+        pipe.execute()
+
+    return {'ok': True, 'dates': got, 'stocks': len(hist), 'range': [dates[-1], dates[0]] if dates else []}
+
+
+def analyze_lhb(code):
+    """某只股票的龙虎榜多日分析
+
+    返回：
+      days        上榜天数
+      inst_net    机构类（机构自营+外资+北向）累计净买
+      hot_net     游资类累计净买
+      retail_net  量化/散户类累计净买
+      inst_streak 机构连续净买天数（从最近一天往回数）
+      hot_streak  游资连续净买天数
+      verdict     结论
+    """
+    import importlib
+    P = importlib.import_module('predict_server')
+    try:
+        raw = P._REDIS.hget('sm:lhb_hist', str(code))
+    except Exception:
+        return None
+    if not raw:
+        return None
+    try:
+        recs = json.loads(raw if isinstance(raw, str) else raw.decode())
+    except Exception:
+        return None
+    if not recs:
+        return None
+    recs.sort(key=lambda r: r.get('date') or '')
+
+    INST = ('机构自营', '外资', '北向资金')
+    HOT = ('游资',)
+    RETAIL = ('量化/散户',)
+
+    def sumby(rec, keys):
+        t = rec.get('types') or {}
+        return sum(v for k, v in t.items() if k in keys)
+
+    inst_net = sum(sumby(r, INST) for r in recs)
+    hot_net = sum(sumby(r, HOT) for r in recs)
+    retail_net = sum(sumby(r, RETAIL) for r in recs)
+    total = sum(r.get('net_total') or 0 for r in recs)
+
+    def streak(keys):
+        n = 0
+        for r in reversed(recs):
+            if sumby(r, keys) > 0:
+                n += 1
+            else:
+                break
+        return n
+
+    inst_streak = streak(INST)
+    hot_streak = streak(HOT)
+
+    # 结论
+    parts = []
+    if inst_streak >= 2:
+        parts.append('机构连续 %d 日净买入（累计 %+.0f万），真建仓' % (inst_streak, inst_net / 1e4))
+    elif inst_net > 0 and abs(inst_net) > 3e7:
+        parts.append('机构净买 %+.0f万' % (inst_net / 1e4))
+    if hot_streak >= 2:
+        parts.append('游资连续 %d 日净买（累计 %+.0f万），短线接力中' % (hot_streak, hot_net / 1e4))
+    elif hot_net > 0 and abs(hot_net) > 3e7:
+        parts.append('游资净买 %+.0f万' % (hot_net / 1e4))
+    if retail_net < -3e7:
+        parts.append('散户/量化净卖 %+.0f万（筹码在集中）' % (retail_net / 1e4))
+    elif retail_net > 3e7:
+        parts.append('散户/量化净买 %+.0f万（筹码在分散，谨慎）' % (retail_net / 1e4))
+
+    verdict = '；'.join(parts) if parts else '榜单无明显资金特征'
+
+    return {
+        'days': len(recs),
+        'dates': [r.get('date') for r in recs],
+        'inst_net': round(inst_net, 0),
+        'hot_net': round(hot_net, 0),
+        'retail_net': round(retail_net, 0),
+        'total_net': round(total, 0),
+        'inst_streak': inst_streak,
+        'hot_streak': hot_streak,
+        'verdict': verdict,
+        'history': recs,
+    }
+
+
+def daily_flow_summary(topn=10):
+    """当日龙虎榜资金总览：机构/游资净买最多的票"""
+    import importlib
+    P = importlib.import_module('predict_server')
+    all_lhb = load_all()
+    if not all_lhb:
+        return {'available': False}
+    rows = []
+    for code, s in all_lhb.items():
+        t = s.get('types') or {}
+        inst = sum(v for k, v in t.items() if k in ('机构自营', '外资', '北向资金'))
+        hot = t.get('游资') or 0
+        retail = t.get('量化/散户') or 0
+        rows.append({
+            'code': code, 'name': s.get('name') or '',
+            'net_total': s.get('net_total') or 0,
+            'inst_net': round(inst, 0), 'hot_net': round(hot, 0),
+            'retail_net': round(retail, 0),
+            'n_seats': s.get('n_seats') or 0,
+            'change_pct': s.get('change_pct'),
+        })
+    by_inst = sorted(rows, key=lambda r: -r['inst_net'])[:topn]
+    by_hot = sorted(rows, key=lambda r: -r['hot_net'])[:topn]
+    return {
+        'available': True,
+        'date': None,
+        'total': len(rows),
+        'by_inst': by_inst,
+        'by_hot': by_hot,
+    }
