@@ -153,11 +153,9 @@ function tabBadge(k) {
                 <div class="sl num">止损 {{ x.stop_loss ?? '—' }}</div>
               </div>
             </div>
-            <div v-if="plan.rejected.length" class="rej">
-              <span class="rl">已否决 {{ plan.rejected.length }} 只</span>
-              <span v-for="x in plan.rejected" :key="x.code" class="ri">
-                ✗ {{ x.name }}<span class="why">（{{ x.veto }}）</span>
-              </span>
+            <div v-if="plan.rejected.length" class="rejmin">
+              另有 {{ plan.rejected.length }} 只被否决 ·
+              <a @click.prevent="curTab = 'detail'">看原因</a>
             </div>
           </div>
         </div>
@@ -216,6 +214,16 @@ function tabBadge(k) {
               :available="plan.concepts ? plan.concepts.available : false"
               @open="openStock"
             />
+          </div>
+        </div>
+
+        <div v-if="plan.rejected.length" class="card">
+          <div class="card-hd">🚫 已否决<span class="spacer" /><span class="tag">{{ plan.rejected.length }} 只</span></div>
+          <div class="card-bd">
+            <div v-for="x in plan.rejected" :key="x.code" class="rejrow" @click="openStock(x.code)">
+              <div class="rn">{{ x.name }} <span class="rc num">{{ x.code }}</span></div>
+              <div class="rv">{{ x.veto }}</div>
+            </div>
           </div>
         </div>
 
@@ -312,13 +320,25 @@ function tabBadge(k) {
 .trow .r { text-align: right; flex-shrink: 0; }
 .trow .pos { font-size: 15px; font-weight: 700; color: var(--warn); }
 .trow .sl { font-size: 10.5px; color: var(--txt3); margin-top: 3px; }
-.rej {
-  margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--line2);
-  font-size: 11px; line-height: 1.8;
+.rejmin {
+  margin-top: 9px; padding-top: 8px; border-top: 1px dashed var(--line2);
+  font-size: 11.5px; color: var(--txt3);
+  display: flex; align-items: center; gap: 4px;
 }
-.rej .rl { color: var(--txt3); display: block; margin-bottom: 2px; }
-.rej .ri { display: block; color: var(--txt2); }
-.rej .why { color: var(--txt3); }
+.rejmin a {
+  color: var(--info); cursor: pointer; font-weight: 600;
+  padding: 4px 2px; text-decoration: none;
+}
+
+.rejrow {
+  padding: 9px 0; border-bottom: 1px solid rgba(35, 45, 58, .5);
+  cursor: pointer;
+}
+.rejrow:last-of-type { border-bottom: none; }
+.rejrow:active { opacity: .7; }
+.rejrow .rn { font-size: 13.5px; font-weight: 600; }
+.rejrow .rc { font-size: 10.5px; color: var(--txt3); font-weight: 400; }
+.rejrow .rv { font-size: 11.5px; color: var(--txt3); margin-top: 3px; line-height: 1.55; }
 
 .freshline {
   display: flex; align-items: center; gap: 6px;

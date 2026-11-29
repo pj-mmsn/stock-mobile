@@ -1,10 +1,15 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import { getZtPool, getZbPool, getLhb, fmtPct, fmtAmt, fmtNum } from '../api'
 import { openStock } from '../sheet'
 
 const tab = ref('zt')
 const sortBy = ref('lian')   // lian=连板 | time=封板时间 | seal=封单 | amt=成交额
+const PAGE = 30
+const ztLimit = ref(PAGE)
+const zbLimit = ref(PAGE)
+const lhbLimit = ref(PAGE)
+watch(sortBy, () => { ztLimit.value = PAGE })
 const SORTS = [
   { k: 'lian', label: '连板' },
   { k: 'time', label: '封板时间' },
@@ -119,7 +124,7 @@ function firstTimeText(t) {
         </div>
         <div class="card-bd">
           <div v-if="!ztSorted.length" class="empty"><div class="ico">—</div><div class="t">无数据</div></div>
-          <div v-for="x in ztSorted.slice(0, 120)" :key="x.code" class="row tappable" @click="openStock(x.code)">
+          <div v-for="x in ztSorted.slice(0, ztLimit)" :key="x.code" class="row tappable" @click="openStock(x.code)">
             <div class="main">
               <div class="t1">
                 {{ x.name }}
@@ -137,9 +142,14 @@ function firstTimeText(t) {
               <div class="big num" style="color:var(--up)">{{ fmtPct(x.change_pct, 2) }}</div>
             </div>
           </div>
-          <div v-if="ztSorted.length > 120" style="text-align:center;font-size:11.5px;color:var(--txt3);padding-top:10px">
-            仅显示前 120 只（共 {{ ztSorted.length }}）
-          </div>
+          <button
+            v-if="ztSorted.length > ztLimit"
+            class="loadmore"
+            @click="ztLimit += PAGE * 2"
+          >
+            加载更多（{{ ztSorted.length - ztLimit }} 只未显示）
+          </button>
+          <div v-else-if="ztSorted.length > PAGE" class="loadend">已显示全部 {{ ztSorted.length }} 只</div>
         </div>
       </div>
 
@@ -148,7 +158,7 @@ function firstTimeText(t) {
         <div class="card-hd">炸板池<span class="spacer" /><span class="tag">{{ zbSorted.length }} 只</span></div>
         <div class="card-bd">
           <div v-if="!zbSorted.length" class="empty"><div class="ico">—</div><div class="t">无数据</div></div>
-          <div v-for="x in zbSorted" :key="x.code" class="row tappable" @click="openStock(x.code)">
+          <div v-for="x in zbSorted.slice(0, zbLimit)" :key="x.code" class="row tappable" @click="openStock(x.code)">
             <div class="main">
               <div class="t1">{{ x.name }}<span class="code num">{{ x.code }}</span></div>
               <div class="t2"><span>炸板 <b style="color:var(--warn)">{{ x.breakCount }}</b> 次</span></div>
@@ -159,6 +169,9 @@ function firstTimeText(t) {
               </div>
             </div>
           </div>
+          <button v-if="zbSorted.length > zbLimit" class="loadmore" @click="zbLimit += PAGE * 2">
+            加载更多（{{ zbSorted.length - zbLimit }} 只未显示）
+          </button>
         </div>
       </div>
 
@@ -193,9 +206,11 @@ function firstTimeText(t) {
   display: flex; gap: 6px; margin-bottom: 12px;
   background: var(--surface); border: 1px solid var(--line);
   border-radius: 11px; padding: 4px;
+  /* 滚动时保持可见，否则长列表里无法切换 tab */
+  position: sticky; top: var(--topbar-h, 64px); z-index: 15;
 }
 .seg button {
-  flex: 1; padding: 9px 6px; border: none; border-radius: 8px;
+  flex: 1; min-height: 44px; padding: 10px 6px; border: none; border-radius: 8px;
   background: none; color: var(--txt2); font-size: 13px; font-weight: 600;
   cursor: pointer; font-family: inherit;
   display: flex; align-items: center; justify-content: center; gap: 5px;
@@ -211,9 +226,25 @@ function firstTimeText(t) {
 }
 .sortbar .sl { font-size: 10.5px; color: var(--txt3); margin-right: 3px; }
 .sortbar button {
-  font-size: 11px; padding: 3px 9px; border-radius: 6px;
+  font-size: 12px; padding: 8px 12px; border-radius: 8px;
+  min-height: 38px;
   background: var(--surface2); border: 1px solid transparent;
   color: var(--txt3); cursor: pointer; font-family: inherit;
+  display: inline-flex; align-items: center;
 }
+.sortbar button:active { opacity: .7; }
 .sortbar button.on { background: rgba(74, 158, 255, .15); border-color: rgba(74, 158, 255, .4); color: var(--info); font-weight: 600; }
+.loadmore {
+  display: block; width: 100%; margin-top: 12px;
+  padding: 13px; min-height: 44px;
+  background: var(--surface2); border: 1px solid var(--line2);
+  border-radius: 10px; color: var(--info);
+  font-size: 13px; font-weight: 600; font-family: inherit;
+  cursor: pointer;
+}
+.loadmore:active { opacity: .7; }
+.loadend {
+  text-align: center; font-size: 11.5px; color: var(--txt3);
+  padding: 14px 0 4px;
+}
 </style>

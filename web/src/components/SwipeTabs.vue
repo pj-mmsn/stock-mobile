@@ -55,9 +55,34 @@ watch(cur, () => {
   emit('update:modelValue', props.tabs[cur.value].key)
 })
 
+/**
+ * 检查触摸起点是否在「横向可滚动的子容器」里。
+ * 是的话本次手势让给子容器（比如热门股横向卡片），不切换分区。
+ */
+function insideHScroll(el) {
+  let n = el
+  let depth = 0
+  while (n && n !== document.body && depth < 8) {
+    try {
+      const st = window.getComputedStyle(n)
+      if (st.overflowX === 'auto' || st.overflowX === 'scroll') {
+        if (n.scrollWidth > n.clientWidth + 4) return true
+      }
+    } catch {}
+    n = n.parentElement
+    depth++
+  }
+  return false
+}
+
 function onStart(e) {
   if (e.touches.length > 1) return
   const t = e.touches[0]
+  // ⭐ 手指落在横向滚动容器上时，不接管手势
+  if (insideHScroll(e.target)) {
+    dragging.value = false
+    return
+  }
   startX = t.clientX
   startY = t.clientY
   dragging.value = true
@@ -145,14 +170,14 @@ onMounted(() => initIdx())
 .st { position: relative; }
 
 .seg {
-  position: sticky; top: 48px; z-index: 15;
+  position: sticky; top: var(--topbar-h, 52px); z-index: 15;
   display: flex; gap: 4px; align-items: center;
   background: var(--surface); border: 1px solid var(--line);
   border-radius: 11px; padding: 4px; margin-bottom: 12px;
 }
 .seg button {
   flex: 1; position: relative; z-index: 1;
-  padding: 9px 6px; border: none; border-radius: 8px;
+  min-height: 44px; padding: 10px 6px; border: none; border-radius: 8px;
   background: none; color: var(--txt2);
   font-size: 13px; font-weight: 600; cursor: pointer; font-family: inherit;
   display: flex; align-items: center; justify-content: center; gap: 5px;

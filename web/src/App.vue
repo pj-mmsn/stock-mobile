@@ -89,11 +89,11 @@ async function doSearch() {
 .gsearch {
   display: flex; align-items: center; gap: 4px;
   background: var(--surface); border: 1px solid var(--line);
-  border-radius: 9px; padding: 0 3px 0 9px;
-  height: 30px; width: 168px;
+  border-radius: 10px; padding: 0 2px 0 10px;
+  height: 42px; width: 168px;
   transition: width .2s, border-color .2s;
 }
-.gsearch:focus-within { width: 200px; border-color: var(--info); }
+.gsearch:focus-within { width: 210px; border-color: var(--info); }
 .gsearch input {
   flex: 1; min-width: 0;
   background: none; border: none; outline: none;
@@ -105,7 +105,11 @@ async function doSearch() {
 .gsearch input::-webkit-search-cancel-button { display: none; }
 .gsearch button {
   background: none; border: none; color: var(--txt3);
-  font-size: 13px; padding: 0 4px; cursor: pointer; line-height: 1;
+  font-size: 15px; cursor: pointer; line-height: 1;
+  width: 40px; height: 40px; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 8px;
 }
+.gsearch button:active { background: rgba(255, 255, 255, .08); }
 .gsearch button:disabled { opacity: .35; }
 </style>

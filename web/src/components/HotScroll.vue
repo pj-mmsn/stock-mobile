@@ -89,9 +89,9 @@ const list = computed(() => (props.mx?.hot || []).slice(0, props.limit))
 .hcard:active { opacity: .75; }
 .hcard .top { display: flex; align-items: baseline; gap: 5px; }
 .hcard .rk {
-  width: 15px; height: 15px; border-radius: 4px; flex-shrink: 0;
+  width: 17px; height: 17px; border-radius: 5px; flex-shrink: 0;
   display: inline-flex; align-items: center; justify-content: center;
-  font-size: 9.5px; font-weight: 700;
+  font-size: 10.5px; font-weight: 700;
   background: var(--line2); color: var(--txt3);
 }
 .hcard .rk.top { background: rgba(240, 82, 74, .2); color: var(--up); }
@@ -100,7 +100,7 @@ const list = computed(() => (props.mx?.hot || []).slice(0, props.limit))
   overflow: hidden; text-overflow: ellipsis;
 }
 .hcard .tags { display: flex; gap: 4px; margin-top: 5px; min-height: 15px; flex-wrap: wrap; }
-.b { font-size: 9px; padding: 0 4px; border-radius: 3px; font-weight: 700; line-height: 15px; }
+.b { font-size: 10px; padding: 1px 5px; border-radius: 4px; font-weight: 700; line-height: 15px; }
 .b.hot { background: rgba(240, 82, 74, .18); color: var(--up); }
 .b.warn { background: rgba(224, 163, 58, .18); color: var(--warn); }
 .b.danger { background: rgba(240, 82, 74, .26); color: var(--up); }
