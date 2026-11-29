@@ -397,7 +397,9 @@ def momentum_watch(topn=12, nearn=10):
             'amt': r.get('amt'), 'turnover': r.get('turnover'),
             'score': r.get('score'),
             'level': lv,
-            'chg3': ab.get('chg3'), 'headroom_3d': ab.get('headroom_3d'),
+            'chg3': (ab.get('today') or {}).get('cum3'),
+            'need_chg': ((ab.get('next') or {}).get('d3') or {}).get('need_chg'),
+            'next_state': ((ab.get('next') or {}).get('d3') or {}).get('state'),
             'event_count': ab.get('event_count'),
             'event_limit': ab.get('event_limit'),
             'stop_risk': bool(ab.get('stop_risk')),
@@ -412,7 +414,7 @@ def momentum_watch(topn=12, nearn=10):
             hot.append(item)
 
     hot.sort(key=lambda r: -_f(r.get('score')))
-    near.sort(key=lambda r: _f(r.get('headroom_3d'), 999))
+    near.sort(key=lambda r: _f(r.get('need_chg'), 999))
     sup.sort(key=lambda r: -(_f(r.get('event_count')) or 0))
 
     return {
@@ -515,7 +517,8 @@ def gate2_leaders(d, mainlines, min_board=2):
             'abn_event': mab.get('event_count'),
             'abn_limit': mab.get('event_limit'),
             'abn_stop_risk': bool(mab.get('stop_risk')),
-            'abn_risks': mab.get('risks') or [],
+            'abn_facts': mab.get('facts') or [],
+            'abn_forward': mab.get('forward') or [],
             'chg20': mr.get('chg20'),
         })
     out.sort(key=lambda r: -r['strength'])
@@ -639,7 +642,8 @@ def build_sell_plan(zt_item, zb_item, quote, abn, intra, mom, sector_zt):
     except Exception:
         to = None
     abn_lv = (abn or {}).get('level') or 'safe'
-    abn_hd = (abn or {}).get('headroom_3d')
+    abn_nd = ((abn or {}).get('next') or {}).get('d3') or {}
+    abn_hd = abn_nd.get('need_chg')      # 明日触发异动所需涨幅（滚动窗口）
     beh = (intra or {}).get('behavior') or ''
     c20 = _f((mom or {}).get('chg20'))
 
@@ -655,7 +659,7 @@ def build_sell_plan(zt_item, zb_item, quote, abn, intra, mom, sector_zt):
     # ② 触及异动阈值 → 减仓（监管风险）
     if abn_lv == 'near' and abn_hd is not None and abn_hd > 0:
         out.append({
-            'when': '明日涨幅接近或超过 %.2f%%（触及异动线）' % abn_hd,
+            'when': '明日涨幅达到 %.2f%%（触发普通异动公告线）' % abn_hd,
             'action': '减仓 1/3 以上',
             'why': '触发普通异常波动会发公告，且实证触发后易回调',
             'priority': 'high',
@@ -1077,7 +1081,8 @@ def analyze_stock(code, d=None):
             'abn_event': (mab or {}).get('event_count'),
             'abn_limit': (mab or {}).get('event_limit'),
             'abn_stop_risk': bool((mab or {}).get('stop_risk')),
-            'abn_risks': (mab or {}).get('risks') or [],
+            'abn_facts': (mab or {}).get('facts') or [],
+            'abn_forward': (mab or {}).get('forward') or [],
         }]
         sent = gate0_sentiment(d)
         res = gate3_entries(sent, fake)
@@ -1153,13 +1158,13 @@ def analyze_stock(code, d=None):
         verdict, level = '回避：%s。分时形态：%s' % (
             intra_beh, '、'.join(intra.get('patterns') or [])[:40]), 'bad'
     elif abn_level == 'triggered':
-        verdict, level = '风险：%s。触发异动后有停牌核查与回调风险，不追高' % \
-            ((abn or {}).get('risks') or ['已触发异动'])[0], 'bad'
+        verdict, level = '风险：%s。触发后易回调，不追高' % \
+            (((abn or {}).get('forward') or (abn or {}).get('facts') or ['已触发异动'])[0]), 'bad'
     elif entries:
         verdict, level = '可做：%s' % entries[0]['type'], 'good'
     elif abn_level == 'near':
-        verdict, level = '观察：%s。次日若高开走强可跟，触发异动则减' % \
-            ((abn or {}).get('risks') or ['临近异动阈值'])[0], 'wait'
+        verdict, level = '观察：%s。' % \
+            (((abn or {}).get('forward') or ['临近异动阈值'])[0]), 'wait'
     elif zt_item and not is_main:
         verdict, level = '不做：所属板块涨停仅%d家，没有板块效应，属杂毛' % sector_zt, 'bad'
     elif zt_item and limits['limit_count'] == 1:
@@ -1220,29 +1225,21 @@ def analyze_stock(code, d=None):
         risks.append('近5日已涨%.0f%%，短期涨幅过大' % tech['chg_5d'])
     # 异动：把「已发生」放 facts，把「前瞻」放 risks
     if abn:
-        lv = abn.get('level')
-        hd = abn.get('headroom_3d')
-        ev = abn.get('event_count')
-        lim = abn.get('event_limit')
-        if lv in ('near', 'super', 'triggered'):
-            # ── 已发生的事实 ──
-            if abn.get('chg3') is not None:
-                facts.append('今日 3 日累计 %+.1f%%（%s异动线 %.0f%%）' % (
-                    abn['chg3'], abn.get('board'), abn.get('threshold_3d') or 0))
-            if ev:
-                facts.append('近10日已 %d 次同向异动（%s门槛 %s 次）' % (
-                    ev, abn.get('board'), lim))
-            if lv == 'near' and hd is not None and hd > 0:
-                facts.append('主力今日把股价压在异动线下方 %.2f 个点' % hd)
-            # ── 前瞻风险（明天会怎样）──
-            if lv == 'super':
-                risks.insert(0, '已处严重异常波动区间，随时可能被要求停牌核查')
-            elif ev and lim and ev >= lim - 1:
-                risks.insert(0, '明日再触发 1 次异动即达严重异常波动（停牌核查）')
-            elif lv == 'near' and hd is not None and hd > 0:
-                risks.insert(0, '明日再涨超 %.2f%% 即触发普通异常波动公告' % max(hd, 0))
+        # 新版 abnormal 已经把「今日事实」和「明日预测」彻底分开：
+        #   abn['facts']   = 今日已发生的（历史事实）
+        #   abn['forward'] = 明日会怎样（滚动窗口预测）
+        for f in (abn.get('facts') or []):
+            facts.append(f)
+        for f in (abn.get('forward') or []):
+            risks.insert(len(risks), f) if False else risks.append(f)
+        if abn.get('level') == 'super' and not any('停牌' in x for x in risks):
+            risks.insert(0, '已处严重异常波动区间，随时可能被要求停牌核查')
     if intra and intra.get('level') == 'bad':
-        risks.insert(0, '分时显示%s，次日低开风险大' % intra.get('behavior', '弱势'))
+        _id = (intra.get('date') or '')
+        if _id and len(str(_id)) == 8:
+            _id = '%s-%s-%s' % (str(_id)[:4], str(_id)[4:6], str(_id)[6:8])
+        risks.insert(0, '%s 分时显示%s，下一交易日低开风险大' % (
+            _id or '上一个交易日', intra.get('behavior', '弱势')))
 
     sent = gate0_sentiment(d)
     return {
@@ -1275,6 +1272,10 @@ def analyze_stock(code, d=None):
         'intraday': intra,
         'duizi': duizi,
         'facts': facts,
+        'data_date': d.get('date'),
+        'data_date_note': ('数据为 %s（最近一个交易日）收盘后。'
+                           '「今日」指该交易日，「明日」指其后一个交易日'
+                           % d.get('date')),
         'sell_plan': build_sell_plan(zt_item, zb_item, q, abn, intra, mom, sector_zt),
         'concepts': my_concepts,
         'lhb': lhb_data,

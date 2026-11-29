@@ -135,6 +135,7 @@ const showChg = computed(() => {
     <template v-else-if="d && geo">
       <!-- 读数条 -->
       <div class="tip">
+        <span class="d">{{ d.date ? d.date.slice(0,4) + '-' + d.date.slice(4,6) + '-' + d.date.slice(6,8) : '' }}</span>
         <span class="t">{{ showBar ? showBar.t.replace(/^(\d{2})(\d{2})$/, '$1:$2') : '' }}</span>
         <span>价 <b :class="(showChg || 0) >= 0 ? 'up' : 'dn'">{{ showBar ? showBar.p.toFixed(2) : '—' }}</b></span>
         <span :class="(showChg || 0) >= 0 ? 'up' : 'dn'">{{ showChg == null ? '' : fmtPct(showChg, 2) }}</span>
@@ -240,7 +241,7 @@ const showChg = computed(() => {
   display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap;
   font-size: 11px; color: var(--txt3); padding: 0 2px 6px; min-height: 20px;
 }
-.tip .t { color: var(--txt2); font-variant-numeric: tabular-nums; }
+.tip .d { color: var(--txt3); font-size: 10px; }\n.tip .t { color: var(--txt2); font-variant-numeric: tabular-nums; }
 .tip b { color: var(--txt); font-weight: 600; font-variant-numeric: tabular-nums; }
 .tip .up { color: var(--up); }
 .tip .dn { color: var(--down); }

@@ -66,7 +66,7 @@ const emit = defineEmits(['open'])
               <span class="cd num">{{ r.code }}</span>
             </div>
             <div class="l2">
-              <span class="ev warn">距线 <b>{{ fmtNum(r.headroom_3d, 2) }}</b> 点</span>
+              <span class="ev warn">距线 <b>{{ fmtNum(r.need_chg, 2) }}</b> 点</span>
               <span v-if="r.event_count">异动 {{ r.event_count }} 次</span>
               <span>20日 <b :class="(r.chg20 || 0) >= 0 ? 'up' : 'dn'">{{ fmtPct(r.chg20) }}</b></span>
               <span>成交 <b>{{ fmtNum(r.amt, 0) }}</b>亿</span>
