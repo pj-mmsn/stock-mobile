@@ -90,10 +90,10 @@ async function doSearch() {
   display: flex; align-items: center; gap: 4px;
   background: var(--surface); border: 1px solid var(--line);
   border-radius: 9px; padding: 0 3px 0 9px;
-  height: 30px; width: 138px;
+  height: 30px; width: 168px;
   transition: width .2s, border-color .2s;
 }
-.gsearch:focus-within { width: 180px; border-color: var(--info); }
+.gsearch:focus-within { width: 200px; border-color: var(--info); }
 .gsearch input {
   flex: 1; min-width: 0;
   background: none; border: none; outline: none;

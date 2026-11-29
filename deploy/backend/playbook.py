@@ -620,6 +620,129 @@ def gate3_entries(sent, leaders, max_out=5):
 
 
 # ══════════════════════════════════════════════════════════════════
+# 卖点/离场条件
+#
+# 买入只占一半，卖出才是决定盈亏的关键。
+# 之前只有「-5% 止损」，那是兜底，不是策略。
+# ══════════════════════════════════════════════════════════════════
+def build_sell_plan(zt_item, zb_item, quote, abn, intra, mom, sector_zt):
+    """生成卖点条件列表
+
+    每条 { when, action, why, priority }
+    priority: high(立即) / mid(盘中) / low(观察)
+    """
+    out = []
+    lc = _i((zt_item or {}).get('limitCount'), 0)
+    to = None
+    try:
+        to = float((quote or {}).get('turnover'))
+    except Exception:
+        to = None
+    abn_lv = (abn or {}).get('level') or 'safe'
+    abn_hd = (abn or {}).get('headroom_3d')
+    beh = (intra or {}).get('behavior') or ''
+    c20 = _f((mom or {}).get('chg20'))
+
+    # ① 缩量加速涨停 → 次日冲高止盈
+    if lc >= 2 and to is not None and to < 10:
+        out.append({
+            'when': '次日冲高到 +5% 以上，或触及涨停后无力封板',
+            'action': '止盈一半',
+            'why': '今日换手仅 %.0f%%（缩量加速），次日容易一致转分歧' % to,
+            'priority': 'mid',
+        })
+
+    # ② 触及异动阈值 → 减仓（监管风险）
+    if abn_lv == 'near' and abn_hd is not None and abn_hd > 0:
+        out.append({
+            'when': '明日涨幅接近或超过 %.2f%%（触及异动线）' % abn_hd,
+            'action': '减仓 1/3 以上',
+            'why': '触发普通异常波动会发公告，且实证触发后易回调',
+            'priority': 'high',
+        })
+    elif abn_lv in ('super', 'triggered'):
+        out.append({
+            'when': '开盘后任何时点',
+            'action': '优先减仓，不恋战',
+            'why': '已处严重异常波动区间，随时可能被停牌核查',
+            'priority': 'high',
+        })
+
+    # ③ 开板/炸板 → 卖一半
+    if lc >= 1:
+        out.append({
+            'when': '次日开板，且 10 分钟内回封不上',
+            'action': '卖一半',
+            'why': '连板股开板不回封 = 分歧确认',
+            'priority': 'mid',
+        })
+    if zb_item:
+        out.append({
+            'when': '今日已炸板',
+            'action': '次日竞价不强势就减',
+            'why': '炸板说明抛压重，次日溢价通常为负',
+            'priority': 'high',
+        })
+
+    # ④ 高位爆量 → 分批止盈
+    if to is not None and to > 45:
+        out.append({
+            'when': '当前位置（换手已 >45%）',
+            'action': '分批止盈，先出一半',
+            'why': '换手 %.0f%% 属于高位爆量，接盘资金可能枯竭' % to,
+            'priority': 'high',
+        })
+
+    # ⑤ 跌破 5 日线 → 清仓
+    out.append({
+        'when': '收盘价跌破 5 日均线',
+        'action': '清仓',
+        'why': '短线生命线，破位说明趋势结束',
+        'priority': 'high',
+    })
+
+    # ⑥ 板块退潮 → 清仓
+    if sector_zt and sector_zt < 5:
+        out.append({
+            'when': '所属板块涨停家数仍 <5 家',
+            'action': '不补仓，反弹即走',
+            'why': '板块无效应，个股难独立走强',
+            'priority': 'mid',
+        })
+
+    # ⑦ 分时出货特征 → 次日低开走
+    if beh and ('出货' in beh or '压制' in beh):
+        out.append({
+            'when': '次日低开或冲高回落',
+            'action': '减仓',
+            'why': '今日分时呈「%s」' % beh,
+            'priority': 'high',
+        })
+
+    # ⑧ 高位滞涨（20日涨幅大但今日不动）
+    if c20 >= 50 and lc == 0 and to is not None and to >= 15:
+        out.append({
+            'when': '明日仍未创新高',
+            'action': '减仓',
+            'why': '20日已涨 %.0f%%，今日巨量（换手 %.0f%%）却不涨 = 滞涨' % (c20, to),
+            'priority': 'mid',
+        })
+
+    # 去重 + 排序
+    seen = set()
+    uniq = []
+    for x in out:
+        k = x['when'] + x['action']
+        if k in seen:
+            continue
+        seen.add(k)
+        uniq.append(x)
+    order = {'high': 0, 'mid': 1, 'low': 2}
+    uniq.sort(key=lambda x: order.get(x['priority'], 9))
+    return uniq[:6]
+
+
+# ══════════════════════════════════════════════════════════════════
 # 总入口
 # ══════════════════════════════════════════════════════════════════
 def build_plan(write_snapshot=True):
@@ -1152,6 +1275,7 @@ def analyze_stock(code, d=None):
         'intraday': intra,
         'duizi': duizi,
         'facts': facts,
+        'sell_plan': build_sell_plan(zt_item, zb_item, q, abn, intra, mom, sector_zt),
         'concepts': my_concepts,
         'lhb': lhb_data,
         'lhb_analysis': None if not lhb_an else {

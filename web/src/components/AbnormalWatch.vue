@@ -14,14 +14,15 @@ import { fmtPct, fmtNum } from '../api'
 
 defineProps({
   mx: { type: Object, default: null },
+  bare: { type: Boolean, default: false },   // 被折叠卡包裹时不画外壳
 })
 
 const emit = defineEmits(['open'])
 </script>
 
 <template>
-  <div class="card abn-card">
-    <div class="card-hd">
+  <div :class="bare ? 'bare-wrap' : 'card abn-card'">
+    <div v-if="!bare" class="card-hd">
       ⚡ 异动监控
       <span class="spacer" />
       <span class="tag danger">{{ mx?.counts?.super || 0 }} 只停牌风险</span>
@@ -126,4 +127,5 @@ const emit = defineEmits(['open'])
   margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line2);
   font-size: 10px; color: var(--txt3); line-height: 1.7;
 }
+.bare-wrap { padding: 0; }
 </style>

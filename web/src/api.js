@@ -63,6 +63,9 @@ export const addHolding = (p) => req('/api/playbook/holdings', { method: 'POST',
 export const delHolding = (id) => req('/api/playbook/holdings?id=' + id, { method: 'DELETE' })
 export const sellHolding = (p) => req('/api/playbook/sell', { method: 'POST', body: p })
 
+/* ── 数据新鲜度 ── */
+export const getFreshness = () => req('/api/playbook/freshness')
+
 /* ── 市场数据（事实数据，不是预测）── */
 export const getZtPool = () => req('/api/zt-pool')
 export const getZbPool = () => req('/api/zb-pool')

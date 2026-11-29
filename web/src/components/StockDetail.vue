@@ -16,6 +16,7 @@ import ConceptList from './ConceptList.vue'
 import LhbCard from './LhbCard.vue'
 import MomentumCard from './MomentumCard.vue'
 import IntradayChart from './IntradayChart.vue'
+import SellPlan from './SellPlan.vue'
 
 const KLineChart = defineAsyncComponent({
   loader: () => import('./KLineChart.vue'),
@@ -185,6 +186,9 @@ function aboveList(t) {
         </div>
       </div>
     </div>
+
+    <!-- ⑪·2 卖点/离场条件 -->
+    <SellPlan :plan="d.sell_plan || []" />
 
     <!-- ⑫ 否决 -->
     <div v-if="d.veto" class="card">

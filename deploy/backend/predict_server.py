@@ -5529,6 +5529,192 @@ def api_ping():
     return jsonify({'ok': True})
 
 # 前端数据直连被拦截时的兜底代理（仅允许行情域名，防止被滥用）
+@app.route('/api/playbook/freshness')
+def api_playbook_freshness():
+    """数据新鲜度看板：每个数据源最后更新时间 + 距今多久 + 是否过期
+
+    用户最关心的问题：「我看到的这些数字是几点的？」
+    这里一次性回答清楚，而不是让用户猜。
+    """
+    try:
+        import time as _t
+        now = _t.time()
+
+        def _age(ts):
+            if not ts:
+                return None
+            try:
+                return int(now - float(ts))
+            except Exception:
+                return None
+
+        def _fmt_age(s):
+            if s is None:
+                return '—'
+            if s < 60:
+                return '%d秒前' % s
+            if s < 3600:
+                return '%d分钟前' % (s // 60)
+            if s < 86400:
+                return '%.1f小时前' % (s / 3600)
+            return '%.1f天前' % (s / 86400)
+
+        items = []
+
+        # ① 实时行情
+        ts_q = None
+        n_q = 0
+        try:
+            raw = _REDIS.hget('sm:quotes', '600519')
+            if raw:
+                q = json.loads(raw if isinstance(raw, str) else raw.decode())
+                ts_q = q.get('ts')
+            n_q = _REDIS.hlen('sm:quotes') or 0
+        except Exception:
+            pass
+        items.append({
+            'key': 'quotes', 'name': '实时行情', 'detail': '%d 只' % n_q,
+            'ts': ts_q, 'age_s': _age(ts_q), 'age': _fmt_age(_age(ts_q)),
+            'freq': '盘中每 1 分钟', 'critical': True,
+        })
+
+        # ② 涨停池
+        ts_zt, n_zt, d_zt = None, 0, None
+        try:
+            raw = _REDIS.get('sm:ztpool')
+            if raw:
+                z = json.loads(raw)
+                d_zt = z.get('date')
+                items_zt = z.get('items') or []
+                n_zt = len(items_zt)
+                ttl = _REDIS.ttl('sm:ztpool')
+                if ttl and ttl > 0:
+                    ts_zt = now - (86400 * 4 - ttl)
+        except Exception:
+            pass
+        items.append({
+            'key': 'ztpool', 'name': '涨停池', 'detail': '%d 只（%s）' % (n_zt, d_zt or '—'),
+            'ts': ts_zt, 'age_s': _age(ts_zt), 'age': _fmt_age(_age(ts_zt)),
+            'freq': '盘中每 5 分钟', 'critical': True,
+        })
+
+        # ③ 概念映射
+        ts_c = None
+        n_c = 0
+        try:
+            n_c = _REDIS.hlen('sm:concept_codes') or 0
+            ts_c = now - (_REDIS.ttl('sm:concept_codes') or 0)  # 概念没设 TTL，退化
+        except Exception:
+            pass
+        items.append({
+            'key': 'concepts', 'name': '概念映射', 'detail': '%d 个概念' % n_c,
+            'ts': None, 'age_s': None,
+            'age': _fmt_age(_age(ts_c)) if ts_c and ts_c < now else '每日 08:00 更新',
+            'freq': '每日 08:00', 'critical': False,
+        })
+
+        # ④ 趋势（momentum）
+        ts_m, n_m = None, 0
+        try:
+            raw = _REDIS.get('sm:momentum_ts')
+            if raw:
+                ts_m = _t.mktime(_t.strptime(
+                    raw.decode() if isinstance(raw, bytes) else raw, '%Y-%m-%d %H:%M:%S'))
+            n_m = _REDIS.hlen('sm:momentum') or 0
+        except Exception:
+            pass
+        items.append({
+            'key': 'momentum', 'name': '趋势计算', 'detail': '%d 只' % n_m,
+            'ts': ts_m, 'age_s': _age(ts_m), 'age': _fmt_age(_age(ts_m)),
+            'freq': '每日 08:15 / 16:30', 'critical': True,
+        })
+
+        # ⑤ 龙虎榜
+        ts_l, n_l, d_l = None, 0, None
+        try:
+            n_l = _REDIS.hlen('sm:lhb_seats') or 0
+            d_l = (_REDIS.get('sm:lhb_date') or b'').decode() or None
+            if d_l:
+                ts_l = _t.mktime(_t.strptime(d_l, '%Y-%m-%d'))
+        except Exception:
+            pass
+        items.append({
+            'key': 'lhb', 'name': '龙虎榜席位', 'detail': '%d 只（%s）' % (n_l, d_l or '—'),
+            'ts': ts_l, 'age_s': _age(ts_l), 'age': _fmt_age(_age(ts_l)),
+            'freq': '每日 20:00', 'critical': False,
+        })
+
+        # ⑥ K 线
+        n_k, d_k = 0, None
+        try:
+            for k in _REDIS.scan_iter(match='sm:kline:*', count=500):
+                n_k += 1
+                if n_k >= 500:
+                    break
+            raw = _REDIS.hget('sm:quotes', '600519')
+            if raw:
+                q2 = json.loads(raw if isinstance(raw, str) else raw.decode())
+                sid = q2.get('secid') or '1.600519'
+                kl = kline_get(sid) or []
+                if kl:
+                    d_k = kl[-1].get('t')
+        except Exception:
+            pass
+        items.append({
+            'key': 'kline', 'name': 'K 线', 'detail': '≥%d 只，最新 %s' % (n_k, d_k or '—'),
+            'ts': None, 'age_s': None, 'age': ('最新一根 %s' % d_k) if d_k else '—',
+            'freq': '每日 15:50 全量', 'critical': True,
+        })
+
+        # ⑦ 概念历史
+        n_ch = 0
+        ts_ch = None
+        try:
+            n_ch = _REDIS.hlen('sm:concept_hist') or 0
+            raw = _REDIS.get('sm:concept_hist_ts')
+            if raw:
+                ts_ch = _t.mktime(_t.strptime(
+                    raw.decode() if isinstance(raw, bytes) else raw, '%Y-%m-%d %H:%M:%S'))
+        except Exception:
+            pass
+        items.append({
+            'key': 'concept_hist', 'name': '概念历史快照', 'detail': '%d 个交易日' % n_ch,
+            'ts': ts_ch, 'age_s': _age(ts_ch), 'age': _fmt_age(_age(ts_ch)),
+            'freq': '每日 15:25', 'critical': False,
+        })
+
+        # ⑧ 涨停梯队历史
+        n_zh = 0
+        try:
+            import sqlite3
+            c = sqlite3.connect('file:%s?mode=ro' % DB, uri=True)
+            n_zh = c.execute('SELECT COUNT(*) FROM zt_history').fetchone()[0]
+            c.close()
+        except Exception:
+            pass
+        items.append({
+            'key': 'zt_history', 'name': '涨停梯队历史', 'detail': '%d 个交易日' % n_zh,
+            'ts': None, 'age_s': None, 'age': '每日 15:20 落库',
+            'freq': '每日 15:20', 'critical': False,
+        })
+
+        # 汇总：最旧的关键数据
+        crit = [x for x in items if x['critical'] and x['age_s'] is not None]
+        worst = max(crit, key=lambda x: x['age_s']) if crit else None
+
+        return jsonify({
+            'ok': True,
+            'server_time': _t.strftime('%Y-%m-%d %H:%M:%S'),
+            'items': items,
+            'worst': worst,
+            'stale': bool(worst and worst['age_s'] > 86400 * 2),
+        })
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return jsonify({'ok': False, 'error': str(e)}), 500
+
+
 @app.route('/api/playbook/intraday')
 def api_playbook_intraday():
     """分时数据 + 主力行为分析

@@ -10,6 +10,7 @@ import { ref } from 'vue'
 
 defineProps({
   flow: { type: Object, default: null },
+  bare: { type: Boolean, default: false },   // 被折叠卡包裹时不画外壳
 })
 
 const emit = defineEmits(['open'])
@@ -22,8 +23,8 @@ const wan = (v) => {
 </script>
 
 <template>
-  <div class="card">
-    <div class="card-hd">
+  <div :class="bare ? 'bare-wrap' : 'card'">
+    <div v-if="!bare" class="card-hd">
       💰 龙虎榜资金
       <span class="spacer" />
       <span class="tag">{{ flow?.total || 0 }} 只上榜</span>
@@ -90,4 +91,5 @@ const wan = (v) => {
 .l2 b.up { color: var(--up); }
 .go { color: var(--txt3); font-size: 16px; }
 .hint { margin-top: 11px; padding-top: 9px; border-top: 1px dashed var(--line2); font-size: 10.5px; color: var(--txt3); line-height: 1.7; }
+.bare-wrap { padding: 0; }
 </style>

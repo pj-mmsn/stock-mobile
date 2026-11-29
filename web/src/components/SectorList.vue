@@ -5,12 +5,14 @@ defineProps({
   main: { type: Array, default: () => [] },
   excludedCount: { type: Number, default: 0 },
   excludedTop: { type: Array, default: () => [] },
+  // bare = 被外部折叠卡包裹时，不重复画卡片外壳与标题
+  bare: { type: Boolean, default: false },
 })
 </script>
 
 <template>
-  <div class="card">
-    <div class="card-hd">
+  <div :class="bare ? 'bare-wrap' : 'card'">
+    <div v-if="!bare" class="card-hd">
       🏭 行业板块
       <span class="tag">辅助</span>
       <span class="spacer" />

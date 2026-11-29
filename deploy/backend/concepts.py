@@ -32,10 +32,16 @@ A 股短线的钱是跟着「题材/概念」走的，不是跟着「行业」�
 用「名称黑名单 + 结构性过滤」两层剔除。
 """
 import json
+import os
 import time
 from collections import defaultdict
 
-VERSION = 'concepts-2026-11-30'
+VERSION = 'concepts-2026-11-30c'
+
+# 本地缓存（概念成分股变动很慢，每周全量一次即可）
+CACHE_FILE = '/var/lib/stock-mobile/concepts_cache.json'
+CACHE_MAX_DAYS = 7
+NEW_CODE_THRESHOLD = 20      # 缓存里缺失的新代码超过这么多 → 强制刷新
 
 # ── 伪板块关键词（命中即剔除）──
 FAKE_KW = [
@@ -207,7 +213,64 @@ def load_industry_names():
     return names
 
 
-def refresh_concepts(verbose=True):
+def _load_cache():
+    """读本地缓存 → (boards, saved_at)"""
+    try:
+        with open(CACHE_FILE, encoding='utf-8') as f:
+            d = json.load(f)
+        boards = d.get('boards') or {}
+        saved = d.get('saved_at') or 0
+        if boards:
+            return boards, saved
+    except Exception:
+        pass
+    return None, 0
+
+
+def _save_cache(boards, stat_info=None):
+    """写本地缓存"""
+    try:
+        os.makedirs(os.path.dirname(CACHE_FILE), exist_ok=True)
+        tmp = CACHE_FILE + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump({
+                'saved_at': time.time(),
+                'saved_str': time.strftime('%Y-%m-%d %H:%M:%S'),
+                'stat': stat_info or {},
+                'boards': boards,
+            }, f, ensure_ascii=False)
+        os.replace(tmp, CACHE_FILE)
+        return True
+    except Exception as e:
+        print('[CONCEPT] 缓存写入失败: %s' % e, flush=True)
+        return False
+
+
+def _cache_age_days(saved_at):
+    if not saved_at:
+        return 9999
+    return (time.time() - saved_at) / 86400.0
+
+
+def _missing_code_count(cached_boards):
+    """缓存 vs 当前行情池，缺多少只新代码"""
+    import importlib
+    P = importlib.import_module('predict_server')
+    try:
+        live = set()
+        for k in P._REDIS.hkeys('sm:quotes') or []:
+            live.add(k.decode() if isinstance(k, bytes) else k)
+            if len(live) >= 8000:
+                break
+        known = set()
+        for codes in cached_boards.values():
+            known.update(codes)
+        return len(live - known)
+    except Exception:
+        return 0
+
+
+def refresh_concepts(verbose=True, force=False):
     """全量刷新概念映射 → Redis
 
     写入：
@@ -218,14 +281,36 @@ def refresh_concepts(verbose=True):
     import importlib
     P = importlib.import_module('predict_server')
 
-    boards, total, secs = fetch_boards()
+    force = force if 'force' in dir() else False
+    total, secs = 0, 0.0
+    cached, cached_at = _load_cache()
+    age = _cache_age_days(cached_at)
+    use_cache = False
+
+    if cached and not force:
+        miss = _missing_code_count(cached)
+        if age <= CACHE_MAX_DAYS and miss < NEW_CODE_THRESHOLD:
+            use_cache = True
+            boards = cached
+            if verbose:
+                print('[CONCEPT] 使用本地缓存（%.1f 天前保存，缺新代码 %d 只）'
+                      % (age, miss), flush=True)
+        elif verbose:
+            print('[CONCEPT] 缓存过期/缺失过多（%.1f 天，缺 %d 只）→ 重新全量拉取'
+                  % (age, miss), flush=True)
+
+    if not use_cache:
+        boards, total, secs = fetch_boards()
+        _save_cache(boards, {'rows': total, 'boards': len(boards)})
+
     ind_names = load_industry_names()
     # 权威名单：API 自带过滤器
     api_industries = fetch_board_names('行业')
     api_geos = fetch_board_names('地域')
     ind_names = ind_names | api_industries
     if verbose:
-        print('[CONCEPT] 拉取 %d 行 / %d 板块 / %.0fs' % (total, len(boards), secs), flush=True)
+        print('[CONCEPT] %s %d 行 / %d 板块 / %.0fs' % (
+            '缓存' if use_cache else '拉取', total, len(boards), secs), flush=True)
         print('[CONCEPT] 权威名单: 行业 %d 个(API %d + Redis %d) / 地域 %d 个'
               % (len(ind_names), len(api_industries), len(load_industry_names()),
                  len(api_geos)), flush=True)

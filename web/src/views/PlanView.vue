@@ -1,8 +1,9 @@
 <script setup>
 import { ref, onMounted, onUnmounted } from 'vue'
-import { getPlan, fmtNum } from '../api'
+import { getPlan, getFreshness, fmtNum } from '../api'
 import { openStock } from '../sheet'
 import StageCard from '../components/StageCard.vue'
+import CollapseCard from '../components/CollapseCard.vue'
 import HotList from '../components/HotList.vue'
 import AbnormalWatch from '../components/AbnormalWatch.vue'
 import LhbFlow from '../components/LhbFlow.vue'
@@ -16,14 +17,21 @@ import LeaderRow from '../components/LeaderRow.vue'
 const loading = ref(true)
 const err = ref('')
 const plan = ref(null)
+const fresh = ref(null)
 let timer = null
 
 async function load(silent = false) {
   if (!silent) loading.value = true
   err.value = ''
   try {
-    plan.value = await getPlan()
-    if (plan.value && plan.value.ok === false) err.value = plan.value.error || '读取失败'
+    const [p, f] = await Promise.allSettled([getPlan(), getFreshness()])
+    if (p.status === 'fulfilled') {
+      plan.value = p.value
+      if (plan.value && plan.value.ok === false) err.value = plan.value.error || '读取失败'
+    } else {
+      err.value = p.reason?.message || '读取失败'
+    }
+    if (f.status === 'fulfilled') fresh.value = f.value
   } catch (e) {
     err.value = e.message
   } finally {
@@ -69,6 +77,19 @@ function metricCls(n, hi, lo) {
   if (lo != null && n <= lo) return 'down'
   return ''
 }
+
+/* 数据新鲜度摘要（放首屏，一眼看有没有过期） */
+const freshLine = ref('')
+function freshSummary() {
+  const f = fresh.value
+  if (!f || !f.ok) return ''
+  const q = (f.items || []).find((x) => x.key === 'quotes')
+  const m = (f.items || []).find((x) => x.key === 'momentum')
+  const parts = []
+  if (q) parts.push('行情' + q.age)
+  if (m) parts.push('趋势' + m.age)
+  return parts.join(' · ')
+}
 </script>
 
 <template>
@@ -87,10 +108,22 @@ function metricCls(n, hi, lo) {
     </div>
 
     <template v-else-if="plan">
-      <!-- ① 情绪阶段 -->
+      <!-- ═══ 首屏：今天做什么 ═══ -->
       <StageCard :s="plan.sentiment" :verdict="plan.verdict" />
 
-      <!-- ② 今日可做（首屏直接给答案）-->
+      <!-- 数据新鲜度（一行，放最显眼处）-->
+      <div v-if="fresh && fresh.ok" class="freshline">
+        <span class="dot" :class="fresh.stale ? 'bad' : 'ok'" />
+        <span>{{ (fresh.items.find(i => i.key === 'quotes') || {}).age || '—' }} 行情</span>
+        <span class="sep">·</span>
+        <span>{{ (fresh.items.find(i => i.key === 'momentum') || {}).age || '—' }} 趋势</span>
+        <span class="sep">·</span>
+        <span>{{ (fresh.items.find(i => i.key === 'ztpool') || {}).age || '—' }} 涨停池</span>
+        <span class="sp" />
+        <span class="sv">服务 {{ fresh.server_time.slice(11, 16) }}</span>
+      </div>
+
+      <!-- 今日可做（默认展开，最核心）-->
       <div class="card todo">
         <div class="card-hd">
           ⚔️ 今日可做
@@ -98,17 +131,12 @@ function metricCls(n, hi, lo) {
           <span class="tag">{{ plan.actionable.length }} 只</span>
         </div>
         <div class="card-bd">
-          <div v-if="!plan.actionable.length" class="empty" style="padding:18px 0">
+          <div v-if="!plan.actionable.length" class="empty" style="padding:16px 0">
             <div class="ico">🛑</div>
             <div class="t">今日不出手</div>
             <div class="s">宁缺勿滥。等信号，不追。</div>
           </div>
-          <div
-            v-for="x in plan.actionable"
-            :key="x.code"
-            class="trow"
-            @click="openStock(x.code)"
-          >
+          <div v-for="x in plan.actionable" :key="x.code" class="trow" @click="openStock(x.code)">
             <div class="l">
               <div class="nm">{{ x.name }} <span class="cd num">{{ x.code }}</span></div>
               <div class="tags">
@@ -122,7 +150,7 @@ function metricCls(n, hi, lo) {
             </div>
           </div>
           <div v-if="plan.rejected.length" class="rej">
-            <span class="rl">已否决</span>
+            <span class="rl">已否决 {{ plan.rejected.length }} 只</span>
             <span v-for="x in plan.rejected" :key="x.code" class="ri">
               ✗ {{ x.name }}<span class="why">（{{ x.veto }}）</span>
             </span>
@@ -130,113 +158,169 @@ function metricCls(n, hi, lo) {
         </div>
       </div>
 
-      <!-- ③ 热门股（用户第一眼想看的：今天哪些票在涨）-->
+      <!-- 热门股（默认展开：用户第一眼想看今天什么在涨）-->
       <HotList :mx="plan.momentum" @open="openStock" />
 
-      <!-- ④ 异动监控（监管风险：卡异动 / 停牌核查）-->
-      <AbnormalWatch :mx="plan.momentum" @open="openStock" />
+      <!-- ═══ 以下默认收起，需要时点开 ═══ -->
 
-      <!-- ⑤ 龙虎榜资金（今天大资金在买什么）-->
-      <LhbFlow :flow="plan.lhb_flow" @open="openStock" />
+      <CollapseCard
+        title="异动监控"
+        icon="⚡"
+        tag="监管风险"
+        accent="risk"
+        :spoiler="`${plan.momentum?.counts?.super || 0} 只停牌风险 · ${plan.momentum?.counts?.near || 0} 只卡异动`"
+      >
+        <AbnormalWatch :mx="plan.momentum" @open="openStock" bare />
+      </CollapseCard>
 
-      <!-- ⑥ 概念生命周期（哪些在涨、哪些在退）-->
-      <ConceptLifecycle :lc="plan.lifecycle" @open="openStock" />
+      <CollapseCard
+        title="龙虎榜资金"
+        icon="💰"
+        :spoiler="`${plan.lhb_flow?.total || 0} 只上榜`"
+      >
+        <LhbFlow :flow="plan.lhb_flow" @open="openStock" bare />
+      </CollapseCard>
 
-      <!-- ⑦ 主线概念 -->
-      <ConceptBoard
-        :concepts="plan.concepts ? plan.concepts.main : []"
-        :total="plan.concepts ? plan.concepts.total : 0"
-        :available="plan.concepts ? plan.concepts.available : false"
-        @open="openStock"
-      />
+      <CollapseCard
+        title="概念生命周期"
+        icon="📈"
+        tag="哪些在涨/在退"
+        :spoiler="plan.lifecycle?.available ? `${plan.lifecycle.items.length} 个概念` : '积累中'"
+      >
+        <ConceptLifecycle :lc="plan.lifecycle" @open="openStock" />
+      </CollapseCard>
 
-      <!-- ⑥ 买点明细 -->
-      <div v-if="plan.actionable.length" class="card">
-        <div class="card-hd">📋 买点明细<span class="spacer" /><span class="tag">Gate 3+4</span></div>
-        <div class="card-bd">
-          <EntryCard v-for="x in plan.actionable" :key="x.code" :x="x" @open="openStock" />
-        </div>
-      </div>
+      <CollapseCard
+        title="主线概念"
+        icon="🏷️"
+        tag="Gate 1"
+        :spoiler="(plan.concepts?.main || []).slice(0, 2).map(c => c.name).join(' · ')"
+      >
+        <ConceptBoard
+          :concepts="plan.concepts ? plan.concepts.main : []"
+          :total="plan.concepts ? plan.concepts.total : 0"
+          :available="plan.concepts ? plan.concepts.available : false"
+          @open="openStock"
+        />
+      </CollapseCard>
 
-      <!-- ⑦ 龙头强度 -->
-      <div v-if="plan.leaders.length" class="card">
-        <div class="card-hd">
-          👑 龙头强度
-          <span class="tag">Gate 2</span>
-          <span class="spacer" />
-          <span class="tag">点击看诊断</span>
-        </div>
-        <div class="card-bd">
-          <LeaderRow
-            v-for="(l, i) in plan.leaders.slice(0, 8)"
-            :key="l.code"
-            :l="l"
-            :rank="i + 1"
-            @open="openStock"
-          />
-        </div>
-      </div>
+      <CollapseCard
+        v-if="plan.actionable.length"
+        title="买点明细"
+        icon="📋"
+        tag="Gate 3+4"
+        :spoiler="`${plan.actionable.length} 只`"
+      >
+        <EntryCard v-for="x in plan.actionable" :key="x.code" :x="x" @open="openStock" />
+      </CollapseCard>
 
-      <!-- ⑧ 情绪指标 -->
-      <div class="card">
-        <div class="card-hd">
-          📊 情绪指标
-          <span class="tag">Gate 0</span>
-          <span class="spacer" />
-          <span class="tag">{{ plan.date }}</span>
-        </div>
-        <div class="card-bd">
-          <div class="metrics">
-            <div class="metric">
-              <div class="v num" :class="metricCls(plan.sentiment.n_zt, 100, 40)">{{ plan.sentiment.n_zt }}</div>
-              <div class="k">涨停家数</div>
-            </div>
-            <div class="metric">
-              <div class="v num" :class="plan.sentiment.break_rate > 30 ? 'down' : plan.sentiment.break_rate < 15 ? 'up' : ''">
-                {{ fmtNum(plan.sentiment.break_rate) }}%
-              </div>
-              <div class="k">炸板率</div>
-            </div>
-            <div class="metric">
-              <div class="v num" :class="plan.sentiment.max_board >= 5 ? 'up' : ''">{{ plan.sentiment.max_board }}板</div>
-              <div class="k">连板高度</div>
-            </div>
-            <div class="metric">
-              <div class="v num">{{ plan.sentiment.n_lian }}</div>
-              <div class="k">连板家数</div>
-            </div>
-            <div class="metric">
-              <div class="v num" :class="plan.sentiment.promotion >= 30 ? 'up' : ''">
-                {{ plan.sentiment.promotion == null ? '—' : fmtNum(plan.sentiment.promotion) + '%' }}
-              </div>
-              <div class="k">首板晋级率</div>
-            </div>
-            <div class="metric">
-              <div class="v num" :class="plan.sentiment.premium > 0 ? 'up' : plan.sentiment.premium < -2 ? 'down' : ''">
-                {{ plan.sentiment.premium == null ? '—' : (plan.sentiment.premium > 0 ? '+' : '') + fmtNum(plan.sentiment.premium) + '%' }}
-              </div>
-              <div class="k">昨涨停溢价</div>
-            </div>
+      <CollapseCard
+        v-if="plan.leaders.length"
+        title="龙头强度"
+        icon="👑"
+        tag="Gate 2"
+        :spoiler="`${plan.leaders.length} 只`"
+      >
+        <LeaderRow
+          v-for="(l, i) in plan.leaders.slice(0, 8)"
+          :key="l.code"
+          :l="l"
+          :rank="i + 1"
+          @open="openStock"
+        />
+      </CollapseCard>
+
+      <CollapseCard
+        title="情绪指标"
+        icon="📊"
+        tag="Gate 0"
+        :spoiler="`涨停 ${plan.sentiment.n_zt} · 炸板率 ${fmtNum(plan.sentiment.break_rate)}%`"
+      >
+        <div class="metrics">
+          <div class="metric">
+            <div class="v num" :class="metricCls(plan.sentiment.n_zt, 100, 40)">{{ plan.sentiment.n_zt }}</div>
+            <div class="k">涨停家数</div>
           </div>
-          <div v-if="plan.sentiment.prev_gap_note" style="margin-top:11px;font-size:11.5px;color:var(--txt3);line-height:1.6">
-            ℹ {{ plan.sentiment.prev_gap_note }}
+          <div class="metric">
+            <div class="v num" :class="plan.sentiment.break_rate > 30 ? 'down' : plan.sentiment.break_rate < 15 ? 'up' : ''">
+              {{ fmtNum(plan.sentiment.break_rate) }}%
+            </div>
+            <div class="k">炸板率</div>
           </div>
-          <Ladder :ladder="plan.sentiment.ladder" />
+          <div class="metric">
+            <div class="v num" :class="plan.sentiment.max_board >= 5 ? 'up' : ''">{{ plan.sentiment.max_board }}板</div>
+            <div class="k">连板高度</div>
+          </div>
+          <div class="metric">
+            <div class="v num">{{ plan.sentiment.n_lian }}</div>
+            <div class="k">连板家数</div>
+          </div>
+          <div class="metric">
+            <div class="v num" :class="plan.sentiment.promotion >= 30 ? 'up' : ''">
+              {{ plan.sentiment.promotion == null ? '—' : fmtNum(plan.sentiment.promotion) + '%' }}
+            </div>
+            <div class="k">首板晋级率</div>
+          </div>
+          <div class="metric">
+            <div class="v num" :class="plan.sentiment.premium > 0 ? 'up' : plan.sentiment.premium < -2 ? 'down' : ''">
+              {{ plan.sentiment.premium == null ? '—' : (plan.sentiment.premium > 0 ? '+' : '') + fmtNum(plan.sentiment.premium) + '%' }}
+            </div>
+            <div class="k">昨涨停溢价</div>
+          </div>
         </div>
-      </div>
+        <div v-if="plan.sentiment.prev_gap_note" style="margin-top:10px;font-size:11px;color:var(--txt3);line-height:1.6">
+          ℹ {{ plan.sentiment.prev_gap_note }}
+        </div>
+        <Ladder :ladder="plan.sentiment.ladder" />
+      </CollapseCard>
 
-      <!-- ⑨ 行业（辅助）-->
-      <SectorList
-        :main="plan.mainlines.main"
-        :excluded-count="plan.mainlines.excluded_count"
-        :excluded-top="plan.mainlines.excluded_top"
-      />
+      <CollapseCard
+        title="行业板块"
+        icon="🏭"
+        tag="辅助"
+        :spoiler="(plan.mainlines.main || []).slice(0, 2).map(m => m.industry).join(' · ')"
+      >
+        <SectorList
+          :main="plan.mainlines.main"
+          :excluded-count="plan.mainlines.excluded_count"
+          :excluded-top="plan.mainlines.excluded_top"
+          bare
+        />
+      </CollapseCard>
+
+      <!-- 数据新鲜度详情 -->
+      <CollapseCard
+        v-if="fresh && fresh.ok"
+        title="数据新鲜度"
+        icon="🕐"
+        :spoiler="fresh.stale ? '⚠ 有数据过期' : '全部正常'"
+      >
+        <div class="frow" v-for="it in fresh.items" :key="it.key">
+          <span class="fn">{{ it.name }}</span>
+          <span class="fd">{{ it.detail }}</span>
+          <span class="fa" :class="{ old: (it.age_s || 0) > 86400 * 2 }">{{ it.age }}</span>
+        </div>
+        <div class="fhint">数据每天自动更新，各源频率见上。境外服务器，A股收盘后 1~2 小时内全部就绪。</div>
+      </CollapseCard>
     </template>
   </div>
 </template>
 
 <style scoped>
+.freshline {
+  display: flex; align-items: center; gap: 6px;
+  margin: -4px 2px 10px; padding: 0 2px;
+  font-size: 11px; color: var(--txt3);
+}
+.freshline .dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+.freshline .dot.ok { background: var(--down); }
+.freshline .dot.bad { background: var(--up); }
+.freshline .sep { opacity: .5; }
+.freshline .sp { flex: 1; }
+.freshline .sv { color: var(--txt3); opacity: .7; }
+
 .card.todo { border-color: rgba(74, 158, 255, .32); }
+.card.todo .card-bd { padding-top: 8px; }
 .trow {
   display: flex; align-items: center; gap: 10px;
   padding: 10px 0; border-bottom: 1px solid rgba(35, 45, 58, .55);
@@ -254,10 +338,18 @@ function metricCls(n, hi, lo) {
 .trow .pos { font-size: 15px; font-weight: 700; color: var(--warn); }
 .trow .sl { font-size: 10.5px; color: var(--txt3); margin-top: 3px; }
 .rej {
-  margin-top: 11px; padding-top: 10px; border-top: 1px dashed var(--line2);
-  font-size: 11.5px; line-height: 1.9;
+  margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--line2);
+  font-size: 11px; line-height: 1.8;
 }
-.rej .rl { color: var(--txt3); display: block; margin-bottom: 3px; }
+.rej .rl { color: var(--txt3); display: block; margin-bottom: 2px; }
 .rej .ri { display: block; color: var(--txt2); }
-.rej .why { color: var(--txt3); font-size: 11px; }
+.rej .why { color: var(--txt3); }
+
+.frow { display: flex; align-items: baseline; gap: 8px; padding: 7px 0; border-bottom: 1px solid rgba(35,45,58,.5); font-size: 12px; }
+.frow:last-of-type { border-bottom: none; }
+.frow .fn { width: 76px; flex-shrink: 0; color: var(--txt2); }
+.frow .fd { flex: 1; min-width: 0; color: var(--txt3); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.frow .fa { color: var(--txt3); font-size: 11px; flex-shrink: 0; }
+.frow .fa.old { color: var(--warn); }
+.fhint { margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--line2); font-size: 10.5px; color: var(--txt3); line-height: 1.7; }
 </style>
