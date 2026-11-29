@@ -5,7 +5,7 @@
  * 为什么横向：竖向列表 8 只占 639px，需要滚半屏才能看完。
  * 横向卡片一屏能露出 3.5 张，手指一划就看完了，首屏可以压缩到 1 屏内。
  */
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { fmtPct, fmtNum } from '../api'
 
 const props = defineProps({
@@ -23,10 +23,48 @@ const LV = {
 }
 
 const list = computed(() => (props.mx?.hot || []).slice(0, props.limit))
+
+/* 标题栏/卡片边缘上横滑 → 也滚动内部卡片，消除"死区" */
+const scrollEl = ref(null)
+let sx = 0, sy = 0, sl = 0, active = false
+
+function onCardTouchStart(e) {
+  const el = scrollEl.value
+  if (!el || e.touches.length !== 1) return
+  const t = e.touches[0]
+  // 手指已经在滚动区里 → 让滚动区自己处理
+  if (e.target.closest && e.target.closest('.scroll')) { active = false; return }
+  sx = t.clientX
+  sy = t.clientY
+  sl = el.scrollLeft
+  active = true
+}
+
+function onCardTouchMove(e) {
+  if (!active) return
+  const el = scrollEl.value
+  if (!el || e.touches.length !== 1) return
+  const t = e.touches[0]
+  const dx = t.clientX - sx
+  const dy = t.clientY - sy
+  if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 10) { active = false; return }
+  el.scrollLeft = sl - dx
+}
+
+function onCardTouchEnd() {
+  active = false
+}
 </script>
 
 <template>
-  <div class="card">
+  <div
+    class="card"
+    data-noswipe
+    @touchstart.passive="onCardTouchStart"
+    @touchmove="onCardTouchMove"
+    @touchend="onCardTouchEnd"
+    @touchcancel="onCardTouchEnd"
+  >
     <div class="card-hd">
       🔥 热门股
       <span class="tag">趋势排序</span>
@@ -34,7 +72,7 @@ const list = computed(() => (props.mx?.hot || []).slice(0, props.limit))
       <span class="tag">{{ mx?.counts?.hot || 0 }} 只 · 左右滑动</span>
     </div>
 
-    <div class="scroll">
+    <div ref="scrollEl" class="scroll">
       <div
         v-for="(r, i) in list"
         :key="r.code"

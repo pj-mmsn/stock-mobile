@@ -56,17 +56,44 @@ watch(cur, () => {
 })
 
 /**
- * 检查触摸起点是否在「横向可滚动的子容器」里。
- * 是的话本次手势让给子容器（比如热门股横向卡片），不切换分区。
+ * 判断触摸起点所属的区域是否「自己处理横向手势」，是则该次手势不切换分区。
+ *
+ * 三重保险（第一版只查了①，导致在热门股卡片标题栏横滑会误切 tab）：
+ *   ① 显式标记 [data-noswipe]
+ *   ② 祖先链条里有「横向可滚动容器」
+ *   ③ 祖先链条里有「包含横向滚动器的卡片」—— 整张卡都算该区域
  */
 function insideHScroll(el) {
+  if (!el) return false
+
+  // ① 显式标记（热门股整张卡片会打上）
+  try {
+    if (el.closest && el.closest('[data-noswipe]')) return true
+  } catch {}
+
   let n = el
   let depth = 0
-  while (n && n !== document.body && depth < 8) {
+  while (n && n !== document.body && depth < 10) {
     try {
       const st = window.getComputedStyle(n)
+      // ② 自己就是横向滚动容器
       if (st.overflowX === 'auto' || st.overflowX === 'scroll') {
         if (n.scrollWidth > n.clientWidth + 4) return true
+      }
+      // ③ 自己是卡片且内部有横向滚动器 → 整张卡都让给子容器
+      if (n.classList && n.classList.contains('card')) {
+        const inner = n.querySelector('*')
+        if (inner) {
+          const kids = n.querySelectorAll('*')
+          for (let i = 0; i < kids.length && i < 60; i++) {
+            const k = kids[i]
+            try {
+              const ks = window.getComputedStyle(k)
+              if ((ks.overflowX === 'auto' || ks.overflowX === 'scroll') &&
+                  k.scrollWidth > k.clientWidth + 4) return true
+            } catch {}
+          }
+        }
       }
     } catch {}
     n = n.parentElement
