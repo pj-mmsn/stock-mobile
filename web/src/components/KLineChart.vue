@@ -22,6 +22,21 @@ const props = defineProps({
   height: { type: Number, default: 300 },
 })
 
+/* 周期选择：60 / 120 / 250 / 500 天 */
+const RANGES = [
+  { d: 60, label: '60日' },
+  { d: 120, label: '120日' },
+  { d: 250, label: '1年' },
+  { d: 500, label: '2年' },
+]
+const curDays = ref(props.days)
+
+async function switchRange(d) {
+  if (d === curDays.value) return
+  curDays.value = d
+  await load()
+}
+
 const box = ref(null)
 const tip = ref(null)          // 悬浮/点按显示的那根K线
 const loading = ref(true)
@@ -167,7 +182,7 @@ async function load() {
   loading.value = true
   err.value = ''
   try {
-    const d = await getKline(props.code, props.days)
+    const d = await getKline(props.code, curDays.value)
     if (d.ok === false) {
       err.value = d.error || '加载失败'
       return
@@ -220,6 +235,16 @@ onUnmounted(() => {
     <div v-show="!err" ref="box" class="kline-box" :style="{ height: height + 'px' }" />
     <div v-if="loading" class="kline-loading">加载中…</div>
 
+    <div class="kline-ranges">
+      <button
+        v-for="r in RANGES" :key="r.d"
+        :class="{ on: curDays === r.d }"
+        @click="switchRange(r.d)"
+      >{{ r.label }}</button>
+      <span class="sp" />
+      <span v-if="info" class="kb">{{ info.bars.length }} 根</span>
+    </div>
+
     <div class="kline-legend">
       <span style="color:#e0a33a">MA5</span>
       <span style="color:#4a9eff">MA10</span>
@@ -259,4 +284,23 @@ onUnmounted(() => {
   font-size: 10.5px; padding: 7px 2px 0; color: var(--txt3);
 }
 .kline-legend .sp { flex: 1; }
+.kline-ranges {
+  display: flex; align-items: center; gap: 5px;
+  padding: 2px 2px 9px;
+}
+.kline-ranges button {
+  min-height: 30px; padding: 5px 11px;
+  background: var(--surface2); border: 1px solid transparent;
+  border-radius: 7px; color: var(--txt3);
+  font-size: 11.5px; font-weight: 600;
+  cursor: pointer; font-family: inherit;
+}
+.kline-ranges button.on {
+  background: rgba(74, 158, 255, .16);
+  border-color: rgba(74, 158, 255, .4);
+  color: var(--info);
+}
+.kline-ranges button:active { opacity: .7; }
+.kline-ranges .sp { flex: 1; }
+.kline-ranges .kb { font-size: 10.5px; color: var(--txt3); }
 </style>

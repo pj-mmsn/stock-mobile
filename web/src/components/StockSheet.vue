@@ -70,10 +70,37 @@ let sx = 0, sy = 0, locked = ''    // locked: '' | 'x' | 'y'
 
 const MASK_H = 64       // 顶部露出的遮罩高度（可点关闭）
 
+/**
+ * 判断触摸起点是否落在「自己处理横滑」的区域：
+ *   - canvas / svg（K线图、分时图）
+ *   - 横向可滚动的容器（跳转 chips 栏等）
+ * 这些地方不能接管右划关闭，否则看图表时会误关抽屉。
+ */
+function isInteractive(el) {
+  let n = el
+  let depth = 0
+  while (n && n !== document.body && depth < 10) {
+    const tag = (n.tagName || '').toLowerCase()
+    if (tag === 'canvas' || tag === 'svg') return true
+    try {
+      const st = window.getComputedStyle(n)
+      if ((st.overflowX === 'auto' || st.overflowX === 'scroll') &&
+          n.scrollWidth > n.clientWidth + 4) return true
+    } catch {}
+    n = n.parentElement
+    depth++
+  }
+  return false
+}
+
 function onStart(e) {
   if (e.touches.length > 1) return
   const t = e.touches[0]
-  // 只在顶部 80px 区域内允许下滑关闭（避免和内部滚动冲突）
+  // 图表/横向滚动区自己处理手势，不接管
+  if (isInteractive(e.target)) {
+    dragging.value = false
+    return
+  }
   sx = t.clientX
   sy = t.clientY
   dragging.value = true

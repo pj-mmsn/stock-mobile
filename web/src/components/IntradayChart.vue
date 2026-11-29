@@ -105,19 +105,37 @@ const geo = computed(() => {
   }
 })
 
+let lastTouchTs = 0
+
 function onMove(ev) {
   const g = geo.value
   if (!g) return
+  // 触摸时记录时间戳：之后浏览器会派发合成 mouseleave，不能让它清空读数
+  if ((ev.touches && ev.touches.length) || (ev.changedTouches && ev.changedTouches.length)) {
+    lastTouchTs = Date.now()
+  }
+  // ⚠️ 触摸事件没有 clientX，坐标在 touches[0].clientX
+  // 之前没处理这个 → 手机上 cx=NaN → 十字光标完全不动
+  let clientX
+  if (ev.touches && ev.touches.length) clientX = ev.touches[0].clientX
+  else if (ev.changedTouches && ev.changedTouches.length) clientX = ev.changedTouches[0].clientX
+  else clientX = ev.clientX
+  if (clientX == null || isNaN(clientX)) return
+
   const svg = ev.currentTarget
   const rect = svg.getBoundingClientRect()
-  const cx = ((ev.clientX - rect.left) / rect.width) * VB_W
+  const cx = ((clientX - rect.left) / rect.width) * VB_W
   const ratio = (cx - PAD.l) / g.W
   const i = Math.round(ratio * (g.n - 1))
   if (i < 0 || i >= g.n) return
   hover.value = { i, ...g.bars[i] }
 }
 
-function onLeave() { hover.value = null }
+function onLeave() {
+  // 触摸后 1 秒内的 mouseleave 是浏览器合成的，忽略（否则松手读数就没了）
+  if (Date.now() - lastTouchTs < 1000) return
+  hover.value = null
+}
 
 const showBar = computed(() => (hover.value ? hover.value : (d.value?.bars || []).slice(-1)[0]))
 const showChg = computed(() => {
@@ -147,8 +165,8 @@ const showChg = computed(() => {
         class="svg"
         @mousemove="onMove"
         @mouseleave="onLeave"
-        @touchmove.prevent="onMove"
-        @touchend="onLeave"
+        @touchstart.passive="onMove"
+        @touchmove.passive="onMove"
       >
         <!-- 横向网格 + 昨收基准线 -->
         <line
@@ -236,7 +254,9 @@ const showChg = computed(() => {
   color: var(--txt3); font-size: 12px;
 }
 .ph.err { color: var(--txt3); }
-.svg { width: 100%; display: block; touch-action: none; }
+.svg {
+  touch-action: pan-y;   /* 竖滑翻滚页面，横滑给读数 */
+  width: 100%; display: block; }
 .tip {
   display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap;
   font-size: 11px; color: var(--txt3); padding: 0 2px 6px; min-height: 20px;
