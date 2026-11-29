@@ -6,6 +6,7 @@ import StageCard from '../components/StageCard.vue'
 import HotList from '../components/HotList.vue'
 import AbnormalWatch from '../components/AbnormalWatch.vue'
 import LhbFlow from '../components/LhbFlow.vue'
+import ConceptLifecycle from '../components/ConceptLifecycle.vue'
 import ConceptBoard from '../components/ConceptBoard.vue'
 import Ladder from '../components/Ladder.vue'
 import SectorList from '../components/SectorList.vue'
@@ -138,7 +139,10 @@ function metricCls(n, hi, lo) {
       <!-- ⑤ 龙虎榜资金（今天大资金在买什么）-->
       <LhbFlow :flow="plan.lhb_flow" @open="openStock" />
 
-      <!-- ⑥ 主线概念 -->
+      <!-- ⑥ 概念生命周期（哪些在涨、哪些在退）-->
+      <ConceptLifecycle :lc="plan.lifecycle" @open="openStock" />
+
+      <!-- ⑦ 主线概念 -->
       <ConceptBoard
         :concepts="plan.concepts ? plan.concepts.main : []"
         :total="plan.concepts ? plan.concepts.total : 0"

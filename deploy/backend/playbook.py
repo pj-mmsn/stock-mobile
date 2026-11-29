@@ -641,6 +641,12 @@ def build_plan(write_snapshot=True):
     ml = gate1_mainlines(d['zt'])
     cc_data = gate1_concepts(d)
     mwatch = momentum_watch()
+    lifecycle = None
+    try:
+        import concepts as C_LIFE
+        lifecycle = C_LIFE.concept_lifecycle(topn=12, window=6)
+    except Exception:
+        lifecycle = None
     lhb_flow = None
     try:
         import lhb as LHB_FLOW
@@ -674,6 +680,7 @@ def build_plan(write_snapshot=True):
             'excluded_top': ml['excluded_top'],
         },
         'momentum': mwatch,
+        'lifecycle': lifecycle,
         'lhb_flow': lhb_flow,
         'concepts': {
             'available': cc_data is not None,
@@ -843,6 +850,62 @@ def analyze_stock(code, d=None):
     if zb_item:
         limits['zb_break_count'] = _i(zb_item.get('breakCount'))
 
+    # ── 趋势强度 + 异动风险（必须先算，角色判定要用）──
+    mom, abn, mom_rank, mab = None, None, None, {}
+    try:
+        import momentum as MOM
+        mom = MOM.get_one(code)
+        if mom:
+            abn = mom.get('abn')
+            mab = abn or {}
+            store = MOM.load_momentum()
+            ranked = sorted(
+                [r for r in store.values() if _f(r.get('chg20'), -999) >= 10],
+                key=lambda r: -_f(r.get('score')))
+            for i, r in enumerate(ranked):
+                if r.get('code') == code:
+                    mom_rank = i + 1
+                    break
+    except Exception:
+        pass
+
+    # ── 分时分析（主力行为：日K看不到的过程）──
+    intra = None
+    try:
+        import intraday as INTRA
+        intra = INTRA.analyze_intraday(code, q)
+        if intra:
+            intra.pop('bars', None)      # 分时明细另开接口，这里只留分析结论
+    except Exception:
+        intra = None
+
+    # ── 对子顶（市场说法，无统计依据，仅情绪参考）──
+    duizi = None
+    try:
+        import patterns as PAT
+        kl2 = _P().kline_get(_secid_of(code, quotes))
+        if kl2:
+            duizi = PAT.check_today_high(kl2)
+            if not duizi:
+                dr = PAT.scan_duizi(kl2, 10)
+                if dr.get('recent'):
+                    duizi = {'price': dr['recent']['price'], 'level': dr['recent']['level'],
+                             'desc': '近期' + dr['recent']['desc'],
+                             'when': dr['recent']['t'],
+                             'note': '无统计依据，仅情绪参考'}
+    except Exception:
+        duizi = None
+
+    # ── 龙虎榜席位（T+1 数据：说明昨天买这只票的是谁）──
+    lhb_data = None
+    lhb_an = None
+    try:
+        import lhb as LHB
+        lhb_data = LHB.get_stock_lhb(code)
+        lhb_an = LHB.analyze_lhb(code)      # 多日：机构/游资连续买卖
+    except Exception:
+        lhb_an = None
+
     # ── 强度 / 可买性 / 买点 ──
     strength, parts, tradeable, trade_note, entries, veto = None, {}, None, '', [], None
     if zt_item:
@@ -886,6 +949,12 @@ def analyze_stock(code, d=None):
             'strength': strength, 'tradeable': tradeable, 'trade_note': trade_note,
             'price': q.get('price') or round(_f(zt_item.get('price')) / 1000.0, 2),
             'penalty': pen,
+            # ⚠️ 必须带上异动字段，否则 gate3 的「严重异动否决」在这里失效
+            'abn_level': (mab or {}).get('level') or 'safe',
+            'abn_event': (mab or {}).get('event_count'),
+            'abn_limit': (mab or {}).get('event_limit'),
+            'abn_stop_risk': bool((mab or {}).get('stop_risk')),
+            'abn_risks': (mab or {}).get('risks') or [],
         }]
         sent = gate0_sentiment(d)
         res = gate3_entries(sent, fake)
@@ -893,34 +962,6 @@ def analyze_stock(code, d=None):
             veto = res[0].get('veto')
             entries = res[0].get('entries') or []
             strength = res[0]['strength']
-
-    # ── 趋势强度 + 异动风险（必须先算，角色判定要用）──
-    mom, abn, mom_rank = None, None, None
-    try:
-        import momentum as MOM
-        mom = MOM.get_one(code)
-        if mom:
-            abn = mom.get('abn')
-            store = MOM.load_momentum()
-            ranked = sorted(
-                [r for r in store.values() if _f(r.get('chg20'), -999) >= 10],
-                key=lambda r: -_f(r.get('score')))
-            for i, r in enumerate(ranked):
-                if r.get('code') == code:
-                    mom_rank = i + 1
-                    break
-    except Exception:
-        pass
-
-    # ── 龙虎榜席位（T+1 数据：说明昨天买这只票的是谁）──
-    lhb_data = None
-    lhb_an = None
-    try:
-        import lhb as LHB
-        lhb_data = LHB.get_stock_lhb(code)
-        lhb_an = LHB.analyze_lhb(code)      # 多日：机构/游资连续买卖
-    except Exception:
-        lhb_an = None
 
     # ── 角色判定（打板线 + 趋势线，两条腿）──
     c20 = _f((mom or {}).get('chg20'), 0)
@@ -947,11 +988,19 @@ def analyze_stock(code, d=None):
     elif zb_item:
         role = '炸板股（分歧）'
     elif c20 >= 50 or (mom_score >= 80 and c20 >= 30):
-        # ⭐ 关键修正：不涨停但持续大涨 = 趋势龙头
-        role = '趋势龙头（主升浪）'
-        # 机构连续净买的，标注资金性质
-        if lhb_an and lhb_an.get('inst_streak', 0) >= 2:
-            role += ' · 机构连续%d日买入' % lhb_an['inst_streak']
+        # ⭐ 不涨停但持续大涨 —— 但要看今天分时是"护盘"还是"出货"
+        intra_bad = bool(intra and intra.get('level') == 'bad')
+        intra_beh = (intra or {}).get('behavior') or ''
+        if intra_bad and ('出货' in intra_beh or '空方' in intra_beh):
+            # 高位 + 今天在出货 → 不是龙头，是要跑的票
+            role = '高位出货中'
+        elif intra_bad:
+            role = '高位走弱'
+        else:
+            role = '趋势龙头（主升浪）'
+            # 机构连续净买的，标注资金性质
+            if lhb_an and lhb_an.get('inst_streak', 0) >= 2:
+                role += ' · 机构连续%d日买入' % lhb_an['inst_streak']
     elif c20 >= 20:
         role = '趋势股（中等强度）'
     elif mom_score >= 50:
@@ -971,8 +1020,15 @@ def analyze_stock(code, d=None):
 
     # ── 结论 ──
     abn_level = (abn or {}).get('level') or 'safe'
+    intra_bad = bool(intra and intra.get('level') == 'bad')
+    intra_beh = (intra or {}).get('behavior') or ''
+
     if veto:
         verdict, level = '不做：%s' % veto, 'bad'
+    elif intra_bad and ('出货' in intra_beh or '空方' in intra_beh or '开盘集中抛压' in intra_beh):
+        # 分时确认出货 → 优先级高于一切（异动、趋势都得让路）
+        verdict, level = '回避：%s。分时形态：%s' % (
+            intra_beh, '、'.join(intra.get('patterns') or [])[:40]), 'bad'
     elif abn_level == 'triggered':
         verdict, level = '风险：%s。触发异动后有停牌核查与回调风险，不追高' % \
             ((abn or {}).get('risks') or ['已触发异动'])[0], 'bad'
@@ -1018,7 +1074,12 @@ def analyze_stock(code, d=None):
     except Exception:
         pass
 
-    risks = []
+    # ⚠️ 重要：区分「已发生的事实」和「前瞻性的风险」
+    #   旧版把「主力今天在卡异动」当风险提示 —— 那是已经发生的事，不是风险。
+    #   风险必须是"明天可能发生什么"。
+    facts = []      # 已发生 / 当前状态
+    risks = []      # 前瞻性风险（会影响明天怎么操作）
+
     if limits.get('seal_ratio') is not None and limits['seal_ratio'] < 0.5:
         risks.append('封单占流通仅%.2f%%，封板很不坚决，容易开板' % limits['seal_ratio'])
     if limits.get('break_count', 0) >= 2:
@@ -1034,9 +1095,31 @@ def analyze_stock(code, d=None):
         risks.append('今日炸板 %d 次，封板失败说明抛压重' % _i(zb_item.get('breakCount')))
     if tech.get('chg_5d') is not None and tech['chg_5d'] > 30:
         risks.append('近5日已涨%.0f%%，短期涨幅过大' % tech['chg_5d'])
-    # 异动风险（优先级高，放最前）
-    for r in ((abn or {}).get('risks') or []):
-        risks.insert(0, r)
+    # 异动：把「已发生」放 facts，把「前瞻」放 risks
+    if abn:
+        lv = abn.get('level')
+        hd = abn.get('headroom_3d')
+        ev = abn.get('event_count')
+        lim = abn.get('event_limit')
+        if lv in ('near', 'super', 'triggered'):
+            # ── 已发生的事实 ──
+            if abn.get('chg3') is not None:
+                facts.append('今日 3 日累计 %+.1f%%（%s异动线 %.0f%%）' % (
+                    abn['chg3'], abn.get('board'), abn.get('threshold_3d') or 0))
+            if ev:
+                facts.append('近10日已 %d 次同向异动（%s门槛 %s 次）' % (
+                    ev, abn.get('board'), lim))
+            if lv == 'near' and hd is not None and hd > 0:
+                facts.append('主力今日把股价压在异动线下方 %.2f 个点' % hd)
+            # ── 前瞻风险（明天会怎样）──
+            if lv == 'super':
+                risks.insert(0, '已处严重异常波动区间，随时可能被要求停牌核查')
+            elif ev and lim and ev >= lim - 1:
+                risks.insert(0, '明日再触发 1 次异动即达严重异常波动（停牌核查）')
+            elif lv == 'near' and hd is not None and hd > 0:
+                risks.insert(0, '明日再涨超 %.2f%% 即触发普通异常波动公告' % max(hd, 0))
+    if intra and intra.get('level') == 'bad':
+        risks.insert(0, '分时显示%s，次日低开风险大' % intra.get('behavior', '弱势'))
 
     sent = gate0_sentiment(d)
     return {
@@ -1066,6 +1149,9 @@ def analyze_stock(code, d=None):
             'market_rank': mom_rank,
         },
         'abnormal': abn,
+        'intraday': intra,
+        'duizi': duizi,
+        'facts': facts,
         'concepts': my_concepts,
         'lhb': lhb_data,
         'lhb_analysis': None if not lhb_an else {

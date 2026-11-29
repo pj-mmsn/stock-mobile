@@ -5529,6 +5529,33 @@ def api_ping():
     return jsonify({'ok': True})
 
 # 前端数据直连被拦截时的兜底代理（仅允许行情域名，防止被滥用）
+@app.route('/api/playbook/intraday')
+def api_playbook_intraday():
+    """分时数据 + 主力行为分析
+    query: code=002242
+    """
+    try:
+        code = request.args.get('code', '').strip()
+        if not code:
+            return jsonify({'ok': False, 'error': 'need code'}), 400
+        import intraday as INTRA
+        q = {}
+        raw = _REDIS.hget('sm:quotes', code)
+        if raw:
+            try:
+                q = json.loads(raw if isinstance(raw, str) else raw.decode())
+            except Exception:
+                pass
+        r = INTRA.analyze_intraday(code, q)
+        if not r:
+            return jsonify({'ok': False, 'error': '该股无分时数据（可能停牌或非交易日）'}), 404
+        return jsonify(r)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return jsonify({'ok': False, 'error': str(e)}), 500
+
+
 @app.route('/api/playbook/kline')
 def api_playbook_kline():
     """个股 K 线（近 N 日 OHLCV + 均线 + 涨停标记）

@@ -52,6 +52,10 @@ export const getKline = (code, days = 120) =>
     { timeout: 25000 }
   )
 
+/* ── 分时 ── */
+export const getIntraday = (code) =>
+  req('/api/playbook/intraday?code=' + encodeURIComponent(code), { timeout: 20000 })
+
 /* ── 持仓 ── */
 export const getHoldings = () => req('/api/playbook/holdings')
 export const getAllHoldings = () => req('/api/playbook/holdings?all=1')

@@ -438,3 +438,247 @@ if __name__ == '__main__':
         # 抽 3 只看看
         for c in list(sc)[:3]:
             print('  %s → %s' % (c, stock_concept_list(c, sc, meta, 8)))
+
+
+# ══════════════════════════════════════════════════════════════
+# 概念生命周期：每日快照 + 趋势判定
+# ══════════════════════════════════════════════════════════════
+def _hist_key(date):
+    return str(date).replace('-', '')
+
+
+def snapshot_concept_history(date, zt_items=None, quotes=None):
+    """把某日各概念的强度落库 → sm:concept_hist hash: date → JSON
+
+    zt_items 为空时从 sm:ztpool 读
+    """
+    import importlib
+    P = importlib.import_module('predict_server')
+    cc, sc, meta = load_concepts()
+    if not cc:
+        return {'ok': False, 'error': '概念映射为空'}
+
+    if zt_items is None:
+        try:
+            raw = P._REDIS.get('sm:ztpool')
+            zt = json.loads(raw) if raw else {}
+            zt_items = zt.get('items') or []
+            date = date or zt.get('date')
+        except Exception:
+            zt_items = []
+    if not zt_items:
+        return {'ok': False, 'error': '涨停池为空'}
+
+    rows = concept_strength(zt_items, quotes or {}, cc, meta, min_zt=2)
+    snap = {}
+    for r in rows:
+        snap[r['name']] = {
+            'n_zt': r['n_zt'],
+            'n_lian': r['n_lian'],
+            'max_board': r['max_board'],
+            'ratio': r['ratio'],
+            'score': r['score'],
+        }
+    key = _hist_key(date)
+    if P._REDIS is not None and snap:
+        P._REDIS.hset('sm:concept_hist', key, json.dumps(snap, ensure_ascii=False))
+        P._REDIS.set('sm:concept_hist_ts', time.strftime('%Y-%m-%d %H:%M:%S'), ex=86400 * 3)
+    return {'ok': True, 'date': key, 'concepts': len(snap)}
+
+
+def load_concept_history(limit=12):
+    """读 → {date: {concept: {...}}}，按日期升序"""
+    import importlib
+    P = importlib.import_module('predict_server')
+    out = {}
+    try:
+        raw = P._REDIS.hgetall('sm:concept_hist') or {}
+        for k, v in raw.items():
+            kk = (k.decode() if isinstance(k, bytes) else k)
+            vv = (v.decode() if isinstance(v, bytes) else v)
+            try:
+                out[kk] = json.loads(vv)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    keys = sorted(out.keys())[-limit:]
+    return {k: out[k] for k in keys}
+
+
+def backfill_from_zt_history(max_days=20):
+    """从 SQLite zt_history 回填概念历史（涨停梯队已存了 35 个交易日）"""
+    import importlib
+    import sqlite3
+    P = importlib.import_module('predict_server')
+    cc, sc, meta = load_concepts()
+    if not cc:
+        return {'ok': False, 'error': '概念映射为空'}
+
+    dates = []
+    try:
+        c = sqlite3.connect('file:%s?mode=ro' % P.DB, uri=True)
+        rows = c.execute('SELECT date, data FROM zt_history ORDER BY date DESC LIMIT ?',
+                         (max_days,)).fetchall()
+        c.close()
+        for d, ds in rows:
+            d = _hist_key(d)
+            if len(d) != 8:
+                continue
+            try:
+                arr = json.loads(ds)
+            except Exception:
+                continue
+            dates.append((d, arr))
+    except Exception as e:
+        return {'ok': False, 'error': 'db: %s' % e}
+
+    done = 0
+    for d, arr in dates:
+        items = [{'code': str(x.get('code')), 'limitCount': x.get('limitCount') or 1,
+                  'seal': x.get('seal') or 0, 'sealRatio': 0, 'firstTime': 0,
+                  'breakCount': 0, 'name': ''} for x in arr if x.get('code')]
+        if not items:
+            continue
+        rows2 = concept_strength(items, {}, cc, meta, min_zt=2)
+        if not rows2:
+            continue
+        snap = {r['name']: {'n_zt': r['n_zt'], 'n_lian': r['n_lian'],
+                            'max_board': r['max_board'], 'ratio': r['ratio'],
+                            'score': r['score']} for r in rows2}
+        if P._REDIS is not None:
+            P._REDIS.hset('sm:concept_hist', d, json.dumps(snap, ensure_ascii=False))
+        done += 1
+    return {'ok': True, 'filled_days': done, 'dates': [d for d, _ in dates]}
+
+
+def _stage_of(seq):
+    """根据涨停家数序列判定概念所处阶段
+
+    seq: [old...new] 的涨停家数列表
+    """
+    if not seq:
+        return ('无数据', 'info', '')
+    cur = seq[-1]
+    prev = seq[-2] if len(seq) >= 2 else None
+    peak = max(seq)
+    avg = sum(seq) / len(seq)
+
+    if cur <= 0:
+        return ('无涨停', 'info', '该概念今日已无涨停股')
+
+    # 退潮：从峰值大幅回落
+    if peak >= 5 and cur <= peak * 0.6:
+        return ('退潮', 'bad', '涨停从峰值 %d 家降到 %d 家（-%d%%）' % (
+            peak, cur, round((1 - cur / peak) * 100)))
+
+    # 高潮：当前就在峰值附近，但前一日更高 或 连板高度见顶
+    if cur >= peak and peak >= 8:
+        return ('高潮', 'warn', '涨停 %d 家处于近期最高位，注意一致性耗尽' % cur)
+
+    # 发酵：连续上升
+    if prev is not None and cur > prev and prev >= 3:
+        return ('发酵', 'good', '涨停 %d → %d 家，持续升温' % (prev, cur))
+
+    # 启动：今日明显高于历史均值
+    if cur >= 5 and avg > 0 and cur >= avg * 1.8:
+        return ('启动', 'good', '涨停 %d 家，远高于近期均值 %.1f 家' % (cur, avg))
+
+    # 回落
+    if prev is not None and cur < prev:
+        return ('走弱', 'warn', '涨停 %d → %d 家，开始减少' % (prev, cur))
+
+    return ('平稳', 'info', '涨停 %d 家，无明显变化' % cur)
+
+
+def concept_lifecycle(topn=10, window=6):
+    """概念生命周期榜：哪些在上涨、哪些在衰退
+
+    返回按「变化幅度」排序的概念列表
+    """
+    hist = load_concept_history(window * 2)
+    if not hist:
+        return {'available': False, 'items': [], 'dates': [],
+                'note': '还没有概念历史，从下一个交易日起每日自动积累'}
+
+    # ⚠️ 只保留连续日期：相邻日期跨度 > 5 个自然日说明数据断档，
+    #    拿断档前后对比会得出假趋势（如 09-28 直接对比 11-27，变化 +7 是假象）
+    all_dates = sorted(hist.keys())
+    from datetime import datetime as _dt
+    def _d(x):
+        try:
+            return _dt.strptime(x, '%Y%m%d')
+        except Exception:
+            return None
+
+    # 从最新一天往回找连续段
+    runs = []
+    cur = []
+    for d in all_dates:
+        if not cur:
+            cur = [d]
+            continue
+        d0, d1 = _d(cur[-1]), _d(d)
+        if d0 and d1 and (d1 - d0).days <= 5:
+            cur.append(d)
+        else:
+            runs.append(cur)
+            cur = [d]
+    if cur:
+        runs.append(cur)
+
+    dates = runs[-1] if runs else []
+    dates = dates[-window:]
+    if len(dates) < 2:
+        return {'available': False, 'items': [], 'dates': dates,
+                'note': ('连续历史不足 2 天（已回填 %d 个分散日期，但中间断档）。'
+                         '从下一个交易日起每日自动积累，约 3~5 个交易日后可判定阶段'
+                         % len(all_dates))}
+
+    hist = {k: hist[k] for k in dates}
+
+    # 收集所有概念
+    allc = set()
+    for d in dates:
+        allc |= set(hist[d].keys())
+
+    items = []
+    for c in allc:
+        seq = []
+        details = []
+        for d in dates:
+            rec = (hist[d] or {}).get(c)
+            if rec:
+                seq.append(rec.get('n_zt') or 0)
+                details.append({'d': d, 'n_zt': rec.get('n_zt') or 0,
+                                'max_board': rec.get('max_board') or 0})
+            else:
+                seq.append(0)
+                details.append({'d': d, 'n_zt': 0, 'max_board': 0})
+        cur = seq[-1]
+        if cur < 3:                      # 只关心今天还有 3 家以上涨停的
+            continue
+        stage, level, why = _stage_of(seq)
+        delta = cur - seq[0]
+        items.append({
+            'name': c,
+            'n_zt': cur,
+            'seq': seq,
+            'delta': delta,
+            'peak': max(seq),
+            'stage': stage,
+            'level': level,
+            'why': why,
+            'max_board': details[-1]['max_board'],
+        })
+
+    order = {'发酵': 0, '启动': 1, '高潮': 2, '平稳': 3, '走弱': 4, '退潮': 5, '无涨停': 6}
+    items.sort(key=lambda r: (order.get(r['stage'], 9), -r['delta']))
+    return {
+        'available': True,
+        'items': items[:topn],
+        'all_count': len(items),
+        'dates': dates,
+        'window': len(dates),
+        'span': '%s ~ %s' % (dates[0], dates[-1]) if dates else '',
+    }
