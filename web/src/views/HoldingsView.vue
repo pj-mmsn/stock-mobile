@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { getHoldings, sellHolding, delHolding, addHolding, fmtPct } from '../api'
 import { openStock } from '../sheet'
 import TradeReview from '../components/TradeReview.vue'
@@ -23,7 +23,34 @@ async function load(silent = false) {
 }
 
 async function onSell(x) {
-  if (!confirm(`卖出「${x.name}」？按当前价记录`)) return
+  // 合并仓位：一次卖出所有分笔
+  const ids = (x.ids && x.ids.length) ? x.ids.slice() : [x.id]
+  if (ids.length > 1) {
+    if (!confirm(`「${x.name}」有 ${ids.length} 笔持仓，全部按当前价卖出？`)) return
+  } else {
+    if (!confirm(`卖出「${x.name}」？按当前价记录`)) return
+  }
+  try {
+    let last = null
+    for (const id of ids) {
+      last = await sellHolding({ id })
+      if (!last.ok) break
+    }
+    const r = last || {}
+    if (r.ok) {
+      alert(`已记录卖出：${r.sell_price ?? '—'}${r.pnl_pct == null ? '' : `（${fmtPct(r.pnl_pct, 2)}）`}`)
+      reviewKey.value++
+      load(true)
+    } else {
+      alert('失败：' + (r.error || ''))
+    }
+    return
+  } catch (e) {
+    alert('失败：' + e.message)
+  }
+}
+
+async function onSellOld(x) {
   try {
     const r = await sellHolding({ id: x.id })
     if (r.ok) {
@@ -37,9 +64,14 @@ async function onSell(x) {
 }
 
 async function onDel(x) {
-  if (!confirm(`删除「${x.name}」的记录？（不记录卖出）`)) return
+  const ids = (x.ids && x.ids.length) ? x.ids.slice() : [x.id]
+  if (ids.length > 1) {
+    if (!confirm(`「${x.name}」有 ${ids.length} 笔，全部删除？（不记录卖出）`)) return
+  } else {
+    if (!confirm(`删除「${x.name}」的记录？（不记录卖出）`)) return
+  }
   try {
-    await delHolding(x.id)
+    for (const id of ids) await delHolding(id)
     load(true)
   } catch (e) {
     alert('失败：' + e.message)
@@ -71,6 +103,20 @@ onUnmounted(() => {
 })
 
 const LEVEL = { good: 'ok', bad: 'hot', warn: 'warn', info: 'gray' }
+
+/* 持仓明细用合并后的 groups（同一只票多笔 → 加权平均成本一个仓位） */
+const merged = computed(() => {
+  const g = data.value?.groups
+  if (Array.isArray(g) && g.length) return g
+  // 后端没返回 groups 时兜底用原始列表
+  return (data.value?.holdings || []).map((x) => ({ ...x, lots: 1, ids: [x.id] }))
+})
+
+/* 展开看分笔明细 */
+const expanded = ref({})
+function toggleLots(code) {
+  expanded.value = { ...expanded.value, [code]: !expanded.value[code] }
+}
 
 // 卖出后刷新复盘统计
 const reviewKey = ref(0)
@@ -179,34 +225,54 @@ async function batchAdd() {
         <div class="card">
           <div class="card-hd">持仓明细</div>
           <div class="card-bd">
-            <div v-for="x in data.holdings" :key="x.id" style="padding:12px 0;border-bottom:1px solid rgba(35,45,58,.6)">
-              <div style="display:flex;align-items:baseline;gap:8px" @click="openStock(x.code)">
-                <span style="font-size:15px;font-weight:650">{{ x.name }}</span>
-                <span class="num" style="font-size:11px;color:var(--txt3)">{{ x.code }}</span>
-                <span class="badge" :class="LEVEL[x.level] || 'gray'" style="margin-left:auto">{{ x.action }}</span>
+            <div v-for="x in merged" :key="x.code" class="hrow">
+              <div class="h1" @click="openStock(x.code)">
+                <span class="hn">{{ x.name }}</span>
+                <span class="hc num">{{ x.code }}</span>
+                <span v-if="x.lots > 1" class="lots">{{ x.lots }}笔</span>
+                <span class="badge" :class="LEVEL[x.level] || 'gray'" style="margin-left:auto">{{ x.action || '持有中' }}</span>
                 <span
-                  class="num"
-                  style="font-size:16px;font-weight:700;min-width:74px;text-align:right"
+                  class="hp num"
                   :style="{ color: x.pnl_pct == null ? 'var(--txt3)' : x.pnl_pct >= 0 ? 'var(--up)' : 'var(--down)' }"
                 >{{ x.pnl_pct == null ? '—' : fmtPct(x.pnl_pct, 2) }}</span>
               </div>
 
-              <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:11.5px;color:var(--txt2);margin-top:6px">
-                <span>成本 <b style="color:var(--txt)">{{ x.cost }}</b></span>
-                <span>现价 <b style="color:var(--txt)">{{ x.price ?? '—' }}</b></span>
-                <span>持 <b style="color:var(--txt)">{{ x.days_held }}</b> 天</span>
-                <span>{{ x.industry }}</span>
-                <span v-if="x.in_zt_pool" class="badge hot">{{ x.limit_count }}板</span>
+              <div class="h2">
+                <span>成本 <b>{{ x.cost }}</b></span>
+                <span>现价 <b>{{ x.price ?? '—' }}</b></span>
+                <span v-if="x.shares">股数 <b>{{ x.shares }}</b></span>
+                <span v-if="x.industry">{{ x.industry }}</span>
+                <span v-if="x.limit_count" class="badge hot">{{ x.limit_count }}板</span>
               </div>
 
-              <div style="font-size:12px;color:var(--txt2);margin-top:7px;line-height:1.6">
+              <div v-if="x.pnl_amount != null" class="h3" :class="(x.pnl_amount || 0) >= 0 ? 'up' : 'dn'">
+                浮动盈亏 {{ x.pnl_amount > 0 ? '+' : '' }}{{ x.pnl_amount }} 元
+              </div>
+
+              <div v-if="(x.reasons || []).length" class="h4">
                 <div v-for="(r, i) in x.reasons" :key="i">· {{ r }}</div>
               </div>
 
-              <div class="btn-row" style="margin-top:9px">
+              <div class="btn-row">
                 <button class="btn sm" @click="openStock(x.code)">诊断</button>
+                <button
+                  v-if="(x.ids || []).length > 1"
+                  class="btn sm" @click="toggleLots(x.code)"
+                >{{ expanded[x.code] ? '收起' : '分笔' }}</button>
                 <button class="btn sm" style="color:var(--warn);border-color:rgba(224,163,58,.35)" @click="onSell(x)">卖出</button>
                 <button class="btn sm danger" @click="onDel(x)">删除</button>
+              </div>
+
+              <!-- 分笔明细 -->
+              <div v-if="expanded[x.code]" class="lotbox">
+                <div v-for="h in (data.holdings || []).filter(y => y.code === x.code)" :key="h.id" class="lotrow">
+                  <span class="lb">#{{ h.id }}</span>
+                  <span>成本 <b>{{ h.cost }}</b></span>
+                  <span>{{ h.buy_date }}</span>
+                  <span v-if="h.shares">股数 <b>{{ h.shares }}</b></span>
+                  <span class="spacer" />
+                  <button class="mini" @click="onDel(h)">删</button>
+                </div>
               </div>
             </div>
           </div>
@@ -260,4 +326,38 @@ async function batchAdd() {
 }
 .bta:focus { border-color: var(--info); }
 .bbd .btn { margin-top: 12px; }
+.hrow { padding: 12px 0; border-bottom: 1px solid rgba(35, 45, 58, .6); }
+.hrow .btn-row { display: flex; gap: 7px; margin-top: 9px; flex-wrap: nowrap; }
+.hrow .btn-row .btn { flex: 1; min-width: 0; min-height: 38px; white-space: nowrap; padding: 0 6px; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; }
+.hrow:last-of-type { border-bottom: none; }
+.h1 { display: flex; align-items: baseline; gap: 8px; }
+.h1 .hn { font-size: 15px; font-weight: 650; }
+.h1 .hc { font-size: 11px; color: var(--txt3); }
+.h1 .lots {
+  font-size: 10px; padding: 0 5px; border-radius: 4px;
+  background: rgba(74, 158, 255, .16); color: var(--info); font-weight: 700;
+}
+.h1 .hp { font-size: 16px; font-weight: 700; min-width: 74px; text-align: right; }
+.h2 { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11.5px; color: var(--txt2); margin-top: 6px; }
+.h2 b { color: var(--txt); font-weight: 600; }
+.h3 { font-size: 11.5px; margin-top: 5px; font-weight: 600; }
+.h3.up { color: var(--up); }
+.h3.dn { color: var(--down); }
+.h4 { font-size: 12px; color: var(--txt2); margin-top: 7px; line-height: 1.6; }
+.lotbox {
+  margin-top: 9px; padding: 9px 11px; border-radius: 9px;
+  background: var(--surface2); border: 1px dashed var(--line2);
+}
+.lotrow {
+  display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+  font-size: 11.5px; color: var(--txt2); padding: 4px 0;
+}
+.lotrow b { color: var(--txt); }
+.lotrow .lb { color: var(--txt3); font-weight: 700; }
+.lotrow .spacer { flex: 1; }
+.mini {
+  font-size: 11px; color: var(--txt3); background: none; border: none;
+  padding: 4px 6px; cursor: pointer; font-family: inherit;
+}
+.mini:active { color: var(--up); }
 </style>
