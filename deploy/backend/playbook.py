@@ -536,3 +536,289 @@ if __name__ == '__main__':
     import sys
     plan = build_plan(write_snapshot='--no-snapshot' not in sys.argv)
     print(json.dumps(plan, ensure_ascii=False, indent=1)[:6000])
+
+
+# ══════════════════════════════════════════════════════════════════
+# 个股诊断：给任意一只股票做「漏斗定位」
+# ══════════════════════════════════════════════════════════════════
+def _secid_of(code, quotes):
+    q = quotes.get(code) or {}
+    sid = q.get('secid')
+    if sid:
+        return sid
+    c = str(code)
+    if c.startswith(('60', '68', '9')):
+        return '1.' + c
+    return '0.' + c
+
+
+def _kline_tech(code, quotes, n=90):
+    """从 Redis K线算技术面：均线位置、量能、近期涨幅"""
+    P = _P()
+    out = {}
+    try:
+        sid = _secid_of(code, quotes)
+        kl = P.kline_get(sid)
+    except Exception:
+        return out
+    if not kl or len(kl) < 30:
+        return out
+    try:
+        c = [float(b.get('c') or 0) for b in kl]
+        v = [float(b.get('v') or b.get('volume') or 0) for b in kl]
+    except Exception:
+        return out
+    if c[-1] <= 0:
+        return out
+
+    def ma(n):
+        if len(c) < n:
+            return None
+        return sum(c[-n:]) / n
+
+    for n in (5, 10, 20, 60):
+        m = ma(n)
+        if m:
+            out['ma%d' % n] = round(m, 2)
+            out['above_ma%d' % n] = bool(c[-1] > m)
+
+    out['close'] = round(c[-1], 2)
+    if len(c) > 5 and c[-6] > 0:
+        out['chg_5d'] = round((c[-1] / c[-6] - 1) * 100, 2)
+    if len(c) > 20 and c[-21] > 0:
+        out['chg_20d'] = round((c[-1] / c[-21] - 1) * 100, 2)
+    if len(v) >= 21:
+        vma20 = sum(v[-21:-1]) / 20
+        if vma20 > 0:
+            out['vol_ratio_20'] = round(v[-1] / vma20, 2)
+    # 近 30 日涨停次数（按 9.8% / 19.8% 近似）
+    lim = 0.198 if str(code).startswith(('30', '68')) else 0.098
+    lu = 0
+    maxb = 0
+    streak = 0
+    for i in range(max(1, len(c) - 31), len(c)):
+        if c[i - 1] <= 0:
+            continue
+        r = c[i] / c[i - 1] - 1
+        if r >= lim - 0.003:
+            lu += 1
+            streak += 1
+            maxb = max(maxb, streak)
+        else:
+            streak = 0
+    out['limit_up_30d'] = lu
+    out['max_streak_30d'] = maxb
+    return out
+
+
+def analyze_stock(code, d=None):
+    """单只股票诊断。code 可为 6 位代码或名称"""
+    P = _P()
+    if d is None:
+        d = load_data()
+    if d.get('error'):
+        return {'ok': False, 'error': d['error']}
+
+    zt, zb, quotes, hist = d['zt'], d['zb'], d['quotes'], d.get('hist') or {}
+    code = str(code or '').strip()
+    if not code:
+        return {'ok': False, 'error': '缺少 code'}
+
+    # 支持按名称搜（6 位以下且非纯数字时按名称匹配）
+    if not (code.isdigit() and len(code) == 6):
+        hit = None
+        for x in zt:
+            if code in str(x.get('name') or ''):
+                hit = x.get('code')
+                break
+        if not hit:
+            for cd, q in quotes.items():
+                if code in str(q.get('name') or ''):
+                    hit = cd
+                    break
+        if not hit:
+            return {'ok': False, 'error': '未找到股票：%s' % code}
+        code = str(hit)
+
+    q = quotes.get(code) or {}
+    zt_item = next((x for x in zt if str(x.get('code')) == code), None)
+    zb_item = next((x for x in zb if str(x.get('code')) == code), None)
+
+    # 代码必须真实存在：既不在行情快照、也不在涨停/炸板池 → 报错
+    # （否则 999999 这种假代码会返回一个「未涨停」的正常结构，误导用户）
+    if not q and not zt_item and not zb_item:
+        return {'ok': False, 'error': '未找到股票：%s（不在行情快照/涨停池/炸板池中）' % code}
+
+    name = q.get('name') or (zt_item or {}).get('name') or (zb_item or {}).get('name') or code
+
+    # ── 板块定位 ──
+    ind = (zt_item or {}).get('industry') or d['industry'].get(code) or '未分类'
+    by_ind = {}
+    for x in zt:
+        by_ind.setdefault(x.get('industry') or '未分类', []).append(x)
+    sector = by_ind.get(ind) or []
+    sector_zt = len(sector)
+    sector_max = max((_i(a.get('limitCount'), 1) for a in sector), default=0)
+    sector_lian = sum(1 for a in sector if _i(a.get('limitCount'), 1) >= 2)
+    is_main = sector_zt >= 5 and sector_lian >= 1
+
+    # 板块内排名（按连板 + 封单）
+    rank_in_sector = None
+    if zt_item and sector:
+        ordered = sorted(sector, key=lambda a: (-_i(a.get('limitCount'), 1), -_f(a.get('seal'))))
+        for i, a in enumerate(ordered):
+            if str(a.get('code')) == code:
+                rank_in_sector = i + 1
+                break
+
+    # ── 涨停信息 ──
+    limits = {'is_zt': bool(zt_item), 'is_zb': bool(zb_item)}
+    if zt_item:
+        fm = first_seal_minutes(zt_item.get('firstTime'))
+        limits.update({
+            'limit_count': _i(zt_item.get('limitCount'), 1),
+            'seal': round(_f(zt_item.get('seal')) / 1e8, 2),
+            'seal_ratio': _f(zt_item.get('sealRatio')),
+            'first_min': fm,
+            'first_time_text': ('集合竞价' if fm <= 0.5 else '%d分' % fm),
+            'break_count': _i(zt_item.get('breakCount')),
+        })
+    if zb_item:
+        limits['zb_break_count'] = _i(zb_item.get('breakCount'))
+
+    # ── 强度 / 可买性 / 买点 ──
+    strength, parts, tradeable, trade_note, entries, veto = None, {}, None, '', [], None
+    if zt_item:
+        lc = limits['limit_count']
+        seal_ratio = limits['seal_ratio']
+        fm = limits['first_min']
+        bc = limits['break_count']
+        ind_cnt = sector_zt
+        to = q.get('turnover')
+        to = float(to) if to is not None else None
+
+        s = 0.0
+        s += lc * 3.0
+        s += min(seal_ratio, 15) * 1.5
+        s += (1 - fm / 240.0) * 2.0
+        s -= bc * 2.0
+        s += min(ind_cnt, 40) * 0.2
+        pen = []
+        if to is not None:
+            if to < 5:
+                s -= 1.0; pen.append('缩量')
+            elif to > 60:
+                s -= 3.0; pen.append('死亡换手')
+        strength = round(s, 2)
+        parts = {
+            '连板贡献': round(lc * 3.0, 1),
+            '封单贡献': round(min(seal_ratio, 15) * 1.5, 1),
+            '早封贡献': round((1 - fm / 240.0) * 2.0, 1),
+            '开板扣分': round(-bc * 2.0, 1),
+            '板块带动': round(min(ind_cnt, 40) * 0.2, 1),
+            '换手调整': round(s - (lc * 3.0 + min(seal_ratio, 15) * 1.5 + (1 - fm / 240.0) * 2.0 - bc * 2.0 + min(ind_cnt, 40) * 0.2), 1),
+        }
+        tradeable, trade_note = tradeable_score(zt_item, q)
+
+        # 复用 gate3 的买点规则
+        fake = [{
+            'code': code, 'name': name, 'industry': ind, 'limit_count': lc,
+            'seal': limits['seal'], 'seal_ratio': seal_ratio,
+            'first_time': zt_item.get('firstTime'), 'first_min': fm,
+            'break_count': bc, 'ind_zt': ind_cnt, 'turnover': to,
+            'strength': strength, 'tradeable': tradeable, 'trade_note': trade_note,
+            'price': q.get('price') or round(_f(zt_item.get('price')) / 1000.0, 2),
+            'penalty': pen,
+        }]
+        sent = gate0_sentiment(d)
+        res = gate3_entries(sent, fake)
+        if res:
+            veto = res[0].get('veto')
+            entries = res[0].get('entries') or []
+            strength = res[0]['strength']
+
+    # ── 角色判定 ──
+    if zt_item:
+        lc = limits['limit_count']
+        if not is_main:
+            role = '杂毛（板块无效应）'
+        elif rank_in_sector == 1 and lc >= 2:
+            role = '板块龙头'
+        elif lc >= 3:
+            role = '高位连板'
+        elif rank_in_sector and rank_in_sector <= 3:
+            role = '板块前排（二龙头候选）'
+        elif lc == 1:
+            role = '首板跟风'
+        else:
+            role = '跟风'
+    elif zb_item:
+        role = '炸板股（分歧）'
+    else:
+        role = '未涨停（非梯队）'
+
+    # ── 技术面 ──
+    tech = _kline_tech(code, quotes)
+
+    # ── 历史 ──
+    hist_cnt, hist_max = 0, 0
+    for dt, mp in hist.items():
+        if mp.get(code):
+            hist_cnt += 1
+            hist_max = max(hist_max, mp[code])
+
+    # ── 结论 ──
+    if veto:
+        verdict, level = '不做：%s' % veto, 'bad'
+    elif entries:
+        verdict, level = '可做：%s' % entries[0]['type'], 'good'
+    elif zt_item and not is_main:
+        verdict, level = '不做：所属板块涨停仅%d家，没有板块效应，属杂毛' % sector_zt, 'bad'
+    elif zt_item and limits['limit_count'] == 1:
+        verdict, level = '观察：首板不构成龙头（赵老哥：一板看不出个毛），等二板确认', 'wait'
+    elif zt_item:
+        verdict, level = '观察：强度够但暂无买点，等信号', 'wait'
+    elif zb_item:
+        verdict, level = '观察：今日炸板，若明日弱转强可关注', 'wait'
+    else:
+        verdict, level = '不在涨停梯队内', 'info'
+
+    risks = []
+    if limits.get('seal_ratio') is not None and limits['seal_ratio'] < 0.5:
+        risks.append('封单占流通仅%.2f%%，封板很不坚决，容易开板' % limits['seal_ratio'])
+    if limits.get('break_count', 0) >= 2:
+        risks.append('今日开板%d次，分歧较大' % limits['break_count'])
+    to = q.get('turnover')
+    if to is not None and float(to) > 60:
+        risks.append('换手%.0f%%，死亡换手，接盘风险大' % float(to))
+    if limits.get('first_min') and limits['first_min'] > 120:
+        risks.append('尾盘才封板（%s），资金意愿弱' % limits['first_time_text'])
+    if not is_main and zt_item:
+        risks.append('板块仅%d家涨停，缺乏接力资金' % sector_zt)
+    if zb_item:
+        risks.append('今日炸板 %d 次，封板失败说明抛压重' % _i(zb_item.get('breakCount')))
+    if tech.get('chg_5d') is not None and tech['chg_5d'] > 30:
+        risks.append('近5日已涨%.0f%%，短期涨幅过大' % tech['chg_5d'])
+
+    sent = gate0_sentiment(d)
+    return {
+        'ok': True,
+        'code': code, 'name': name,
+        'price': q.get('price'), 'change_pct': q.get('chg'),
+        'turnover': q.get('turnover'), 'vol_ratio': q.get('vol_ratio'),
+        'amount': round((q.get('amount') or 0) / 1e8, 2),
+        'role': role, 'role_level': level,
+        'sentiment': {'stage': sent['stage'], 'position_max': sent['position_max']},
+        'limits': limits,
+        'sector': {'industry': ind, 'is_main': is_main, 'n_zt': sector_zt,
+                   'max_board': sector_max, 'n_lian': sector_lian,
+                   'rank_in_sector': rank_in_sector},
+        'strength': strength, 'strength_parts': parts,
+        'tradeable': tradeable, 'trade_note': trade_note,
+        'entries': entries, 'veto': veto,
+        'technical': tech,
+        'history': {'appearances': hist_cnt, 'max_board': hist_max},
+        'verdict': verdict,
+        'risks': risks,
+        'date': d.get('date'),
+    }

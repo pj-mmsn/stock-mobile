@@ -5529,6 +5529,26 @@ def api_ping():
     return jsonify({'ok': True})
 
 # 前端数据直连被拦截时的兜底代理（仅允许行情域名，防止被滥用）
+@app.route('/api/playbook/stock')
+def api_playbook_stock():
+    """个股诊断：给任意代码/名称，看它在四层漏斗里的定位
+
+    回答：它是不是涨停/连板、属于哪个板块(是否主线)、板块内排第几、
+          强度多少、能不能买到、有没有买点、有什么风险
+    query: code=600519 或 code=茅台
+    """
+    try:
+        import playbook
+        code = request.args.get('code', '').strip()
+        if not code:
+            return jsonify({'ok': False, 'error': '缺少 code 参数'}), 400
+        return jsonify(playbook.analyze_stock(code))
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return jsonify({'ok': False, 'error': str(e)}), 500
+
+
 @app.route('/api/playbook')
 def api_playbook():
     """A股短线作战计划（四层漏斗：情绪阶段 → 主线板块 → 龙头强度 → 买点/可买性）
