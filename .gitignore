@@ -18,6 +18,11 @@ backend/*.db-shm
 backend/*.db-wal
 deploy/**/*.db
 
-# Python �ֽ��뻺��
+# Python �ֽ��뻺��
 __pycache__/
 *.pyc
+
+# 临时验证截图（tools/verify-web.mjs 产出，不入库）
+/v*.png
+/shot-*.png
+/dbg-*.png
