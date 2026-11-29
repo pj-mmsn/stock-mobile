@@ -5860,6 +5860,30 @@ def api_pb_holdings():
         return jsonify({'ok': False, 'error': str(e)}), 500
 
 
+@app.route('/api/playbook/trades')
+def api_playbook_trades():
+    """交易记录 + 复盘统计
+
+    query: limit=100
+    返回:
+      trades: 已平仓交易列表（含盈亏、持有天数）
+      stats : 胜率 / 总盈亏 / 平均盈亏 / 盈亏比 / 最长连亏 / 最好最差
+    """
+    try:
+        import playbook as PB
+        limit = max(1, min(500, request.args.get('limit', type=int) or 100))
+        trades = PB.list_trades(limit)
+        stats = PB.trade_stats(500)
+        return jsonify({
+            'ok': True,
+            'trades': trades,
+            'stats': stats,
+            'count': len(trades),
+        })
+    except Exception as e:
+        return jsonify({'ok': False, 'error': str(e)}), 500
+
+
 @app.route('/api/playbook/sell', methods=['POST'])
 def api_pb_sell():
     """卖出：POST {id, price?, sell_date?}"""

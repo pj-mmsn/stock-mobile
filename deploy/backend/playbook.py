@@ -1531,6 +1531,185 @@ def sell_holding(hid, price=None, sell_date=None):
             'sell_date': sd, 'pnl_pct': pnl}
 
 
+def list_trades(limit=100):
+    """已平仓交易列表（卖出记录 + 盈亏）"""
+    init_holdings()
+    with _db() as c:
+        rows = c.execute(
+            "SELECT id, code, name, cost, shares, buy_date, sell_price, sell_date, note"
+            " FROM pb_holdings WHERE sold=1 ORDER BY sell_date DESC, id DESC LIMIT ?",
+            (int(limit),)).fetchall()
+    out = []
+    for r in rows:
+        hid, code, name, cost, shares, bd, sp, sd, note = r
+        pnl_pct = None
+        pnl_amt = None
+        days = None
+        try:
+            if sp and cost and cost > 0:
+                pnl_pct = round((float(sp) / cost - 1) * 100, 2)
+                if shares:
+                    pnl_amt = round((float(sp) - cost) * shares, 2)
+        except Exception:
+            pass
+        try:
+            if bd and sd:
+                from datetime import datetime as _dt
+                d1 = _dt.strptime(str(bd)[:10], '%Y-%m-%d')
+                d2 = _dt.strptime(str(sd)[:10], '%Y-%m-%d')
+                days = (d2 - d1).days
+        except Exception:
+            pass
+        out.append({
+            'id': hid, 'code': code, 'name': name,
+            'cost': cost, 'shares': shares or 0,
+            'sell_price': sp, 'buy_date': bd, 'sell_date': sd,
+            'pnl_pct': pnl_pct, 'pnl_amount': pnl_amt,
+            'days_held': days, 'note': note or '',
+        })
+    return out
+
+
+def trade_stats(limit=500):
+    """复盘统计：这套方法到底行不行，用数字说话"""
+    trades = list_trades(limit)
+    closed = [t for t in trades if t.get('pnl_pct') is not None]
+    if not closed:
+        return {
+            'ok': True, 'count': 0, 'win_rate': None, 'total_pnl': None,
+            'avg_win': None, 'avg_loss': None, 'profit_factor': None,
+            'avg_days': None, 'best': None, 'worst': None,
+            'note': '还没有已平仓的交易。卖出持仓后会在这里统计胜率。',
+        }
+    pnls = [t['pnl_pct'] for t in closed]
+    wins = [x for x in pnls if x > 0]
+    losses = [x for x in pnls if x <= 0]
+    amts = [t['pnl_amount'] for t in closed if t.get('pnl_amount') is not None]
+    days = [t['days_held'] for t in closed if t.get('days_held') is not None]
+    pf = None
+    if losses:
+        sw = sum(wins) if wins else 0
+        sl = abs(sum(losses))
+        pf = round(sw / sl, 2) if sl > 0 else None
+    # 连续亏损（心理承受力指标）
+    streak = 0
+    max_streak = 0
+    for x in pnls:
+        if x <= 0:
+            streak += 1
+            max_streak = max(max_streak, streak)
+        else:
+            streak = 0
+    best = max(closed, key=lambda t: t['pnl_pct'])
+    worst = min(closed, key=lambda t: t['pnl_pct'])
+    return {
+        'ok': True,
+        'count': len(closed),
+        'win_rate': round(len(wins) / len(closed) * 100, 1),
+        'win_count': len(wins),
+        'loss_count': len(losses),
+        'total_pnl': round(sum(amts), 2) if amts else None,
+        'avg_pnl': round(sum(pnls) / len(pnls), 2),
+        'avg_win': round(sum(wins) / len(wins), 2) if wins else None,
+        'avg_loss': round(sum(losses) / len(losses), 2) if losses else None,
+        'profit_factor': pf,
+        'avg_days': round(sum(days) / len(days), 1) if days else None,
+        'max_loss_streak': max_streak,
+        'best': {'name': best['name'], 'code': best['code'], 'pnl_pct': best['pnl_pct']},
+        'worst': {'name': worst['name'], 'code': worst['code'], 'pnl_pct': worst['pnl_pct']},
+        'note': '',
+    }
+
+
+def holding_groups(d=None):
+    """按代码合并持仓（同一只票买多次 → 加权平均成本）
+
+    前端显示合并后的仓位，点开看每笔明细。
+    """
+    resp = list_holdings(include_sold=False)
+    # list_holdings 返回的是 list（不是 dict），兼容两种情况
+    if isinstance(resp, dict):
+        items = resp.get('holdings') or []
+    else:
+        items = resp or []
+    g = {}
+    for h in items:
+        code = h.get('code')
+        if not code:
+            continue
+        x = g.get(code)
+        shares = h.get('shares') or 0
+        cost = h.get('cost') or 0
+        price = h.get('price') or cost
+        if x is None:
+            g[code] = {
+                'code': code, 'name': h.get('name'), 'lots': 1,
+                'shares': shares, 'cost_sum': cost * shares,
+                'cost_avg': cost, 'price': price,
+                'pnl_pct': h.get('pnl_pct'), 'level': h.get('level'),
+                'action': h.get('action'), 'industry': h.get('industry'),
+                'limit_count': h.get('limit_count'), 'is_main': h.get('is_main'),
+                'reasons': list(h.get('reasons') or [])[:2],
+                'ids': [h.get('id')],
+                'latest_id': h.get('id'),
+                'latest_buy_date': h.get('buy_date'),
+                'first_buy_date': h.get('buy_date'),
+            }
+        else:
+            x['lots'] += 1
+            # 加权平均成本（无股数的按等权计入）
+            if shares and x['shares']:
+                x['cost_sum'] += cost * shares
+                x['shares'] += shares
+                x['cost_avg'] = round(x['cost_sum'] / x['shares'], 3)
+            else:
+                x['cost_avg'] = round((x['cost_avg'] * x['lots'] + cost) / (x['lots'] + 1), 3)
+            x['price'] = price
+            x['ids'].append(h.get('id'))
+            x['latest_id'] = h.get('id')  # 后插入的是更新的
+            x['latest_buy_date'] = h.get('buy_date')
+    # 补现价（list_holdings 只给成本，没有现价）
+    try:
+        P = _P()
+        quotes = {}
+        for k, v in P._REDIS.hgetall('sm:quotes').items():
+            kk = k.decode() if isinstance(k, bytes) else k
+            try:
+                quotes[kk] = json.loads(v.decode() if isinstance(v, bytes) else v)
+            except Exception:
+                pass
+        for code, x in g.items():
+            q = quotes.get(code)
+            if q and q.get('price'):
+                try:
+                    x['price'] = float(q['price'])
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+    out = []
+    for x in g.values():
+        cost_avg = x.get('cost_avg') or 0
+        price = x.get('price') or cost_avg
+        pnl = round((price / cost_avg - 1) * 100, 2) if cost_avg > 0 else None
+        amt = round((price - cost_avg) * (x.get('shares') or 0), 2) if (cost_avg > 0 and x.get('shares')) else None
+        out.append({
+            'code': x['code'], 'name': x['name'], 'lots': x['lots'],
+            'shares': x.get('shares') or 0, 'cost': round(cost_avg, 3),
+            'price': price, 'pnl_pct': pnl, 'pnl_amount': amt,
+            'level': x.get('level'), 'action': x.get('action'),
+            'industry': x.get('industry'),
+            'limit_count': x.get('limit_count'), 'is_main': x.get('is_main'),
+            'reasons': x.get('reasons') or [],
+            'ids': x.get('ids') or [],
+            'latest_id': x.get('latest_id'),
+            'buy_date': x.get('first_buy_date'),
+        })
+    out.sort(key=lambda y: -(y.get('pnl_amount') or 0))
+    return out
+
+
 def delete_holding(hid):
     init_holdings()
     with _db() as c:
@@ -1673,8 +1852,14 @@ def holdings_plan(include_analysis=True, d=None):
     if sent['position_max'] <= 0:
         warnings.append('当前情绪为「%s」，建议空仓，但你仍有 %d 只持仓' % (sent['stage'], len(items)))
 
+    # 按代码合并（同一只票买多次 → 加权平均成本），避免显示成多条看着像 bug
+    try:
+        groups = holding_groups()
+    except Exception as _e:
+        groups = []
     return {
         'ok': True, 'count': len(items),
+        'groups': groups,
         'date': d.get('date'), 'sentiment_stage': sent['stage'],
         'holdings': items if include_analysis else [],
         'summary': {

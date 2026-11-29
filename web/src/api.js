@@ -66,6 +66,8 @@ export const sellHolding = (p) => req('/api/playbook/sell', { method: 'POST', bo
 /* ── 数据新鲜度 ── */
 export const getFreshness = () => req('/api/playbook/freshness')
 
+export const getTrades = (limit = 100) => req('/api/playbook/trades?limit=' + limit)
+
 /* ── 市场数据（事实数据，不是预测）── */
 export const getZtPool = () => req('/api/zt-pool')
 export const getZbPool = () => req('/api/zb-pool')

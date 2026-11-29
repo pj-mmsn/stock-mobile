@@ -2,6 +2,7 @@
 import { ref, onMounted, onUnmounted } from 'vue'
 import { getHoldings, sellHolding, delHolding, addHolding, fmtPct } from '../api'
 import { openStock } from '../sheet'
+import TradeReview from '../components/TradeReview.vue'
 
 const loading = ref(true)
 const err = ref('')
@@ -27,6 +28,7 @@ async function onSell(x) {
     const r = await sellHolding({ id: x.id })
     if (r.ok) {
       alert(`已记录卖出：${r.sell_price ?? '—'}${r.pnl_pct == null ? '' : `（${fmtPct(r.pnl_pct, 2)}）`}`)
+      reviewKey.value++
       load(true)
     } else alert('失败：' + (r.error || ''))
   } catch (e) {
@@ -69,6 +71,9 @@ onUnmounted(() => {
 })
 
 const LEVEL = { good: 'ok', bad: 'hot', warn: 'warn', info: 'gray' }
+
+// 卖出后刷新复盘统计
+const reviewKey = ref(0)
 
 /* 批量录入：每行 "代码 成本 [股数]"，也支持逗号分隔 */
 const batchOpen = ref(false)
@@ -208,6 +213,9 @@ async function batchAdd() {
         </div>
       </template>
     </template>
+    <!-- 复盘统计 + 历史交易 -->
+    <TradeReview v-if="!loading" :key="reviewKey" ref="reviewRef" />
+
     <!-- 批量录入弹层 -->
     <div v-if="batchOpen" class="bmask" @click.self="batchOpen = false">
       <div class="bbox">
