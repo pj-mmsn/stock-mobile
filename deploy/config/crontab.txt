@@ -24,3 +24,5 @@
 5 15 * * 1-5 timeout --signal=TERM --kill-after=30 7200 /opt/stock-mobile/venv/bin/python /opt/stock-mobile/post_close.py >> /opt/stock-mobile/post_close.log 2>&1
 30 19 * * 1-5 timeout --signal=TERM --kill-after=30 7200 /opt/stock-mobile/venv/bin/python /opt/stock-mobile/post_close.py --if-needed >> /opt/stock-mobile/post_close.log 2>&1
 20 15 * * 1-5 /opt/stock-mobile/run_cron.sh "import playbook; print(playbook.snapshot_today())" 300
+0 20 * * 1-5 /opt/stock-mobile/run_cron.sh "import lhb; print(lhb.refresh_lhb())" 600
+0 8 * * 1-5 /opt/stock-mobile/run_cron.sh "import concepts; print(concepts.refresh_concepts())" 900

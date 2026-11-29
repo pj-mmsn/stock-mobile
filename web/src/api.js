@@ -45,6 +45,13 @@ export const getPlan = () => req('/api/playbook')
 export const getStock = (code) =>
   req('/api/playbook/stock?code=' + encodeURIComponent(code))
 
+/* ── K 线 ── */
+export const getKline = (code, days = 120) =>
+  req(
+    '/api/playbook/kline?code=' + encodeURIComponent(code) + '&days=' + days,
+    { timeout: 25000 }
+  )
+
 /* ── 持仓 ── */
 export const getHoldings = () => req('/api/playbook/holdings')
 export const getAllHoldings = () => req('/api/playbook/holdings?all=1')

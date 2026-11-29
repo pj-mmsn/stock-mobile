@@ -308,6 +308,46 @@ def gate0_sentiment(d):
 
 
 # ══════════════════════════════════════════════════════════════════
+# Gate 1（新）：主线概念
+#
+# A 股短线炒的是「概念/题材」而不是「行业」。
+#   行业 = 静态分类（半导体、IT服务）→ 一年不变，无法反映资金叙事
+#   概念 = 动态叙事（华为概念、机器人、算力、CPO）→ 每天在变
+# 实测 2026-11-27：按行业看是「半导体 64家」，
+#   按概念看是「华为概念 129家 / 人工智能 98家 / 机器人 88家(最高6板)」。
+# 同一批股票，行业切分把主线切碎了。
+# ══════════════════════════════════════════════════════════════════
+def gate1_concepts(d, min_zt=5, topn=8):
+    """概念强度榜。返回 None 表示概念数据缺失，调用方应降级到行业"""
+    try:
+        import concepts as C
+        cc, sc, meta = C.load_concepts()
+        if not cc:
+            return None
+        res = C.concept_strength(d['zt'], d.get('quotes') or {}, cc, meta, min_zt=min_zt)
+        for i, r in enumerate(res):
+            r['is_main'] = i < topn
+        return {'all': res, 'main': res[:topn], 'stock_concepts': sc, 'meta': meta}
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return None
+
+
+def concepts_of(code, cc_data=None):
+    """某只股票所属概念（按成分规模升序，越细分越靠前）"""
+    try:
+        import concepts as C
+        if cc_data is None:
+            _cc, sc, meta = C.load_concepts()
+        else:
+            sc, meta = cc_data.get('stock_concepts') or {}, cc_data.get('meta') or {}
+        return C.stock_concept_list(code, sc, meta, 10)
+    except Exception:
+        return []
+
+
+# ══════════════════════════════════════════════════════════════════
 # Gate 1：主线板块
 # ══════════════════════════════════════════════════════════════════
 def gate1_mainlines(zt, topn=3, min_zt=5):
@@ -500,6 +540,7 @@ def build_plan(write_snapshot=True):
 
     sent = gate0_sentiment(d)
     ml = gate1_mainlines(d['zt'])
+    cc_data = gate1_concepts(d)
     leaders = gate2_leaders(d, ml)
     entries = gate3_entries(sent, leaders)
 
@@ -521,9 +562,17 @@ def build_plan(write_snapshot=True):
         'elapsed_ms': int((time.time() - t0) * 1000),
         'verdict': verdict,
         'sentiment': sent,
-        'mainlines': {'main': ml['main'], 'top8': ml['all'][:8],
-                      'excluded_count': ml['excluded_count'],
-                      'excluded_top': ml['excluded_top']},
+        'mainlines': {
+            'main': ml['main'], 'top8': ml['all'][:8],
+            'excluded_count': ml['excluded_count'],
+            'excluded_top': ml['excluded_top'],
+        },
+        'concepts': {
+            'available': cc_data is not None,
+            'main': (cc_data['main'] if cc_data else []),
+            'top': ((cc_data['all'] or [])[:20] if cc_data else []),
+            'total': (len(cc_data['all']) if cc_data else 0),
+        },
         'leaders': leaders[:12],
         'entries': entries,
         'actionable': actionable,
@@ -783,6 +832,35 @@ def analyze_stock(code, d=None):
     else:
         verdict, level = '不在涨停梯队内', 'info'
 
+    # ── 龙虎榜席位（T+1 数据：说明昨天买这只票的是谁）──
+    lhb_data = None
+    try:
+        import lhb as LHB
+        lhb_data = LHB.get_stock_lhb(code)
+    except Exception:
+        lhb_data = None
+
+    # ── 所属概念（含每个概念当日强度）──
+    my_concepts = []
+    try:
+        cc_main = gate1_concepts(d, min_zt=3)
+        if cc_main:
+            ranked = {r['name']: r for r in cc_main['all']}
+            for c in concepts_of(code, cc_main):
+                r = ranked.get(c['name'])
+                my_concepts.append({
+                    'name': c['name'],
+                    'n_member': c['n_member'],
+                    'n_zt': r['n_zt'] if r else 0,
+                    'ratio': r['ratio'] if r else 0.0,
+                    'rank': r['rank'] if r else None,
+                    'max_board': r['max_board'] if r else 0,
+                    'is_hot': bool(r and (r['rank'] <= 15 or r['ratio'] >= 20.0)),
+                })
+            my_concepts.sort(key=lambda x: (not x['is_hot'], x['rank'] or 9999))
+    except Exception:
+        pass
+
     risks = []
     if limits.get('seal_ratio') is not None and limits['seal_ratio'] < 0.5:
         risks.append('封单占流通仅%.2f%%，封板很不坚决，容易开板' % limits['seal_ratio'])
@@ -817,6 +895,8 @@ def analyze_stock(code, d=None):
         'tradeable': tradeable, 'trade_note': trade_note,
         'entries': entries, 'veto': veto,
         'technical': tech,
+        'concepts': my_concepts,
+        'lhb': lhb_data,
         'history': {'appearances': hist_cnt, 'max_board': hist_max},
         'verdict': verdict,
         'risks': risks,

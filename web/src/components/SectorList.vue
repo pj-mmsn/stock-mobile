@@ -11,16 +11,16 @@ defineProps({
 <template>
   <div class="card">
     <div class="card-hd">
-      🔥 主线板块
-      <span class="tag">Gate 1</span>
+      🏭 行业板块
+      <span class="tag">辅助</span>
       <span class="spacer" />
       <span class="tag">排除 {{ excludedCount }} 个杂毛</span>
     </div>
     <div class="card-bd">
       <div v-if="!main.length" class="empty">
         <div class="ico">—</div>
-        <div class="t">无合格主线</div>
-        <div class="s">需要涨停 ≥5 家 且 有连板股</div>
+        <div class="t">无合格行业</div>
+        <div class="s">行业维度参考，主线看概念</div>
       </div>
 
       <template v-else>

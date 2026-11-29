@@ -3,6 +3,7 @@ import { ref, onMounted, onUnmounted } from 'vue'
 import { getPlan, fmtNum } from '../api'
 import { openStock } from '../sheet'
 import StageCard from '../components/StageCard.vue'
+import ConceptBoard from '../components/ConceptBoard.vue'
 import Ladder from '../components/Ladder.vue'
 import SectorList from '../components/SectorList.vue'
 import EntryCard from '../components/EntryCard.vue'
@@ -18,9 +19,7 @@ async function load(silent = false) {
   err.value = ''
   try {
     plan.value = await getPlan()
-    if (plan.value && plan.value.ok === false) {
-      err.value = plan.value.error || '读取失败'
-    }
+    if (plan.value && plan.value.ok === false) err.value = plan.value.error || '读取失败'
   } catch (e) {
     err.value = e.message
   } finally {
@@ -84,10 +83,52 @@ function metricCls(n, hi, lo) {
     </div>
 
     <template v-else-if="plan">
-      <!-- 情绪阶段 -->
+      <!-- ① 情绪阶段：今天能不能做 -->
       <StageCard :s="plan.sentiment" :verdict="plan.verdict" />
 
-      <!-- 情绪指标 -->
+      <!-- ② 主线概念：做什么方向（A股炒概念不炒行业）-->
+      <ConceptBoard
+        :concepts="plan.concepts ? plan.concepts.main : []"
+        :total="plan.concepts ? plan.concepts.total : 0"
+        :available="plan.concepts ? plan.concepts.available : false"
+        @open="openStock"
+      />
+
+      <!-- ③ 可执行标的：具体哪只 -->
+      <div class="card">
+        <div class="card-hd">
+          ⚔️ 可执行标的
+          <span class="tag">Gate 3+4</span>
+          <span class="spacer" />
+          <span class="tag">{{ plan.actionable.length }} 只</span>
+        </div>
+        <div class="card-bd">
+          <div v-if="!plan.actionable.length" class="empty">
+            <div class="ico">🛑</div>
+            <div class="t">今日不出手</div>
+            <div class="s">宁缺勿滥。等信号，不追。</div>
+          </div>
+          <template v-else>
+            <EntryCard v-for="x in plan.actionable" :key="x.code" :x="x" @open="openStock" />
+          </template>
+
+          <div v-if="plan.rejected.length" style="margin-top:13px;padding-top:11px;border-top:1px dashed var(--line)">
+            <div style="font-size:11.5px;color:var(--txt3);margin-bottom:7px">已否决</div>
+            <div
+              v-for="x in plan.rejected"
+              :key="x.code"
+              style="font-size:12.5px;color:var(--txt2);padding:7px 0;border-bottom:1px solid rgba(35,45,58,.5)"
+            >
+              <span style="color:var(--up);font-weight:700;margin-right:6px">✗</span>
+              {{ x.name }}
+              <span class="num" style="color:var(--txt3);font-size:11px">{{ x.code }}</span>
+              — {{ x.veto }}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ④ 情绪指标（佐证：为什么是这个阶段）-->
       <div class="card">
         <div class="card-hd">
           📊 情绪指标
@@ -137,48 +178,7 @@ function metricCls(n, hi, lo) {
         </div>
       </div>
 
-      <!-- 主线板块 -->
-      <SectorList
-        :main="plan.mainlines.main"
-        :excluded-count="plan.mainlines.excluded_count"
-        :excluded-top="plan.mainlines.excluded_top"
-      />
-
-      <!-- 可执行 -->
-      <div class="card">
-        <div class="card-hd">
-          ⚔️ 可执行标的
-          <span class="tag">Gate 3+4</span>
-          <span class="spacer" />
-          <span class="tag">{{ plan.actionable.length }} 只</span>
-        </div>
-        <div class="card-bd">
-          <div v-if="!plan.actionable.length" class="empty">
-            <div class="ico">🛑</div>
-            <div class="t">今日不出手</div>
-            <div class="s">宁缺勿滥。等信号，不追。</div>
-          </div>
-          <template v-else>
-            <EntryCard v-for="x in plan.actionable" :key="x.code" :x="x" @open="openStock" />
-          </template>
-
-          <div v-if="plan.rejected.length" style="margin-top:13px;padding-top:11px;border-top:1px dashed var(--line)">
-            <div style="font-size:11.5px;color:var(--txt3);margin-bottom:7px">已否决</div>
-            <div
-              v-for="x in plan.rejected"
-              :key="x.code"
-              style="font-size:12.5px;color:var(--txt2);padding:7px 0;border-bottom:1px solid rgba(35,45,58,.5)"
-            >
-              <span style="color:var(--up);font-weight:700;margin-right:6px">✗</span>
-              {{ x.name }}
-              <span class="num" style="color:var(--txt3);font-size:11px">{{ x.code }}</span>
-              — {{ x.veto }}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 龙头强度 -->
+      <!-- ⑤ 龙头强度：观察名单 -->
       <div v-if="plan.leaders.length" class="card">
         <div class="card-hd">
           👑 龙头强度
@@ -196,6 +196,13 @@ function metricCls(n, hi, lo) {
           />
         </div>
       </div>
+
+      <!-- ⑥ 行业（辅助视角）-->
+      <SectorList
+        :main="plan.mainlines.main"
+        :excluded-count="plan.mainlines.excluded_count"
+        :excluded-top="plan.mainlines.excluded_top"
+      />
     </template>
   </div>
 </template>

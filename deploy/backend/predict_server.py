@@ -5529,6 +5529,93 @@ def api_ping():
     return jsonify({'ok': True})
 
 # 前端数据直连被拦截时的兜底代理（仅允许行情域名，防止被滥用）
+@app.route('/api/playbook/kline')
+def api_playbook_kline():
+    """个股 K 线（近 N 日 OHLCV + 均线 + 涨停标记）
+
+    数据源：Redis sm:kline:{secid}（腾讯 ifzq 日线，由 refresh_kline 落库）
+    query: code=600520&days=120
+    """
+    try:
+        code = request.args.get('code', '').strip()
+        days = max(20, min(500, request.args.get('days', type=int) or 120))
+        if not code:
+            return jsonify({'ok': False, 'error': 'need code'}), 400
+
+        # code → secid
+        secid, name = None, ''
+        raw = _REDIS.hget('sm:quotes', code)
+        if raw:
+            try:
+                q = json.loads(raw)
+                secid = q.get('secid')
+                name = q.get('name') or ''
+            except Exception:
+                pass
+        if not secid:
+            secid = ('1.' if str(code).startswith(('60', '68', '9')) else '0.') + str(code)
+
+        kl = kline_get(secid) or []
+        if not kl:
+            return jsonify({'ok': False, 'error': '该股无K线数据（可能未在活跃池）',
+                            'code': code, 'secid': secid}), 404
+
+        bars = kl[-days:]
+        # 均线
+        def ma(n):
+            out = []
+            closes = [float(x.get('c') or 0) for x in kl]
+            for i in range(len(kl) - len(bars), len(kl)):
+                if i + 1 < n:
+                    continue
+                seg = closes[i + 1 - n:i + 1]
+                if len(seg) == n:
+                    out.append({'t': kl[i].get('t'), 'v': round(sum(seg) / n, 3)})
+            return out
+
+        # 涨停标记（按 9.8% / 19.8% 近似；ST 不区分）
+        lim = 0.198 if str(code).startswith(('30', '68')) else 0.098
+        zt_days = []
+        base_idx = len(kl) - len(bars)
+        for j in range(len(bars)):
+            i = base_idx + j
+            if i <= 0:
+                continue
+            try:
+                prev = float(kl[i - 1].get('c') or 0)
+                cur = float(kl[i].get('c') or 0)
+            except Exception:
+                continue
+            if prev > 0 and (cur / prev - 1) >= lim - 0.003:
+                zt_days.append(bars[j].get('t'))
+
+        out_bars = []
+        for x in bars:
+            try:
+                out_bars.append({
+                    't': x.get('t'),
+                    'o': round(float(x.get('o') or 0), 3),
+                    'h': round(float(x.get('h') or 0), 3),
+                    'l': round(float(x.get('l') or 0), 3),
+                    'c': round(float(x.get('c') or 0), 3),
+                    'v': float(x.get('v') or 0),
+                })
+            except Exception:
+                continue
+
+        return jsonify({
+            'ok': True, 'code': code, 'name': name, 'secid': secid,
+            'bars': out_bars,
+            'mas': {'ma5': ma(5), 'ma10': ma(10), 'ma20': ma(20), 'ma60': ma(60)},
+            'zt_days': zt_days,
+            'total_bars': len(kl),
+        })
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return jsonify({'ok': False, 'error': str(e)}), 500
+
+
 @app.route('/api/playbook/holdings', methods=['GET', 'POST', 'DELETE'])
 def api_pb_holdings():
     """持仓管理
