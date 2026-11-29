@@ -1,15 +1,22 @@
 <script setup>
 /**
- * 个股详情（诊断 + K线 + 概念）
- * 被 StockView（搜索页）和 StockSheet（全局抽屉）共用，避免重复实现。
+ * 个股详情（诊断 + 趋势/异动 + K线 + 概念 + 龙虎榜）
+ * 被 StockView（搜索页）和 StockSheet（全局抽屉）共用。
+ *
+ * 卡片顺序按「用户最先想知道什么」排：
+ *   ① 它是什么票（角色 + 结论）
+ *   ② 涨了多少 / 有没有异动风险   ← 这两条决定要不要看下去
+ *   ③ K线
+ *   ④ 什么概念（为什么涨）
+ *   ⑤ 谁在买（龙虎榜）
+ *   ⑥ 涨停梯队 / 行业地位 / 技术面 / 买点 / 风险
  */
 import { defineAsyncComponent } from 'vue'
 import { fmtPct, fmtNum } from '../api'
 import ConceptList from './ConceptList.vue'
 import LhbCard from './LhbCard.vue'
+import MomentumCard from './MomentumCard.vue'
 
-// K 线库（lightweight-charts ~170KB）只在打开个股详情时才加载，
-// 避免拖慢首屏（计划页/持仓页完全用不到图表）。
 const KLineChart = defineAsyncComponent({
   loader: () => import('./KLineChart.vue'),
   delay: 60,
@@ -29,7 +36,7 @@ function aboveList(t) {
 
 <template>
   <div>
-    <!-- 概览 -->
+    <!-- ① 概览 -->
     <div class="card">
       <div class="card-bd">
         <div class="head">
@@ -50,7 +57,10 @@ function aboveList(t) {
       </div>
     </div>
 
-    <!-- K 线 -->
+    <!-- ② 趋势与异动 -->
+    <MomentumCard :m="d.momentum" :abn="d.abnormal" />
+
+    <!-- ③ K 线 -->
     <div v-if="showChart" class="card">
       <div class="card-hd">
         📈 K 线
@@ -62,15 +72,15 @@ function aboveList(t) {
       </div>
     </div>
 
-    <!-- 概念 -->
+    <!-- ④ 概念 -->
     <ConceptList :concepts="d.concepts || []" />
 
-    <!-- 龙虎榜席位（T+1）-->
+    <!-- ⑤ 龙虎榜 -->
     <LhbCard :lhb="d.lhb" />
 
-    <!-- 梯队地位 -->
-    <div class="card">
-      <div class="card-hd">梯队地位</div>
+    <!-- ⑥ 涨停梯队（只有涨停/炸板股才显示）-->
+    <div v-if="d.limits.is_zt || d.limits.is_zb" class="card">
+      <div class="card-hd">涨停梯队</div>
       <div class="card-bd">
         <template v-if="d.limits.is_zt">
           <div class="kv"><span class="k">连板数</span><span class="v num" style="color:var(--up)">{{ d.limits.limit_count }} 板</span></div>
@@ -80,18 +90,15 @@ function aboveList(t) {
           <div class="kv"><span class="k">龙头强度</span><span class="v num">{{ d.strength }}</span></div>
           <div class="kv"><span class="k">可买性</span><span class="v num">{{ d.tradeable }} {{ d.trade_note ? '· ' + d.trade_note : '' }}</span></div>
         </template>
-        <template v-else-if="d.limits.is_zb">
-          <div class="kv"><span class="k">状态</span><span class="v" style="color:var(--warn)">炸板（开板 {{ d.limits.zb_break_count }} 次）</span></div>
-        </template>
         <template v-else>
-          <div class="kv"><span class="k">状态</span><span class="v">今日未涨停</span></div>
+          <div class="kv"><span class="k">状态</span><span class="v" style="color:var(--warn)">炸板（开板 {{ d.limits.zb_break_count }} 次）</span></div>
         </template>
       </div>
     </div>
 
-    <!-- 板块地位 -->
+    <!-- ⑦ 行业地位 -->
     <div class="card">
-      <div class="card-hd">行业地位</div>
+      <div class="card-hd">行业地位<span class="spacer" /><span class="tag">辅助</span></div>
       <div class="card-bd">
         <div class="kv">
           <span class="k">所属行业</span>
@@ -101,21 +108,18 @@ function aboveList(t) {
           </span>
         </div>
         <div class="kv"><span class="k">行业涨停数</span><span class="v num">{{ d.sector.n_zt }} 家</span></div>
-        <div class="kv"><span class="k">行业最高板</span><span class="v num">{{ d.sector.max_board }} 板</span></div>
-        <div class="kv"><span class="k">行业内连板</span><span class="v num">{{ d.sector.n_lian }} 家</span></div>
         <div v-if="d.sector.rank_in_sector" class="kv">
           <span class="k">行业内排名</span><span class="v num">第 {{ d.sector.rank_in_sector }} 位</span>
         </div>
       </div>
     </div>
 
-    <!-- 技术面 -->
+    <!-- ⑧ 技术面 -->
     <div v-if="d.technical && Object.keys(d.technical).length" class="card">
       <div class="card-hd">技术面</div>
       <div class="card-bd">
         <div class="kv"><span class="k">今日换手 / 量比</span><span class="v num">{{ d.turnover ?? '—' }}% / {{ d.vol_ratio ?? '—' }}</span></div>
         <div class="kv"><span class="k">成交额</span><span class="v num">{{ d.amount ?? '—' }} 亿</span></div>
-        <div class="kv"><span class="k">近5日 / 20日</span><span class="v num">{{ fmtPct(d.technical.chg_5d) }} / {{ fmtPct(d.technical.chg_20d) }}</span></div>
         <div class="kv">
           <span class="k">均线上方</span>
           <span class="v">
@@ -128,7 +132,7 @@ function aboveList(t) {
       </div>
     </div>
 
-    <!-- 买点 -->
+    <!-- ⑨ 买点 -->
     <div v-if="d.entries && d.entries.length" class="card">
       <div class="card-hd">买点条件</div>
       <div class="card-bd">
@@ -140,13 +144,13 @@ function aboveList(t) {
       </div>
     </div>
 
-    <!-- 否决 -->
+    <!-- ⑩ 否决 -->
     <div v-if="d.veto" class="card">
       <div class="card-hd">否决原因</div>
       <div class="card-bd"><div class="verdict-box bad">{{ d.veto }}</div></div>
     </div>
 
-    <!-- 风险 -->
+    <!-- ⑪ 风险 -->
     <div v-if="d.risks && d.risks.length" class="card">
       <div class="card-hd">风险提示</div>
       <div class="card-bd">
@@ -168,7 +172,7 @@ function aboveList(t) {
 .head .px { margin-left: auto; font-size: 19px; font-weight: 700; }
 .head .chg { font-size: 12.5px; font-weight: 600; }
 .role { margin-top: 9px; font-size: 14px; font-weight: 600; color: var(--info); }
-.verdict-box { margin-top: 10px; padding: 10px 12px; border-radius: 9px; font-size: 13px; line-height: 1.6; }
+.verdict-box { margin-top: 10px; padding: 10px 12px; border-radius: 9px; font-size: 13px; line-height: 1.65; }
 .verdict-box.good { background: rgba(47, 184, 122, .12); color: var(--down); }
 .verdict-box.bad { background: rgba(240, 82, 74, .12); color: var(--up); }
 .verdict-box.warn { background: rgba(224, 163, 58, .12); color: var(--warn); }

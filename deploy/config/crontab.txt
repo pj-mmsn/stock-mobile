@@ -26,3 +26,5 @@
 20 15 * * 1-5 /opt/stock-mobile/run_cron.sh "import playbook; print(playbook.snapshot_today())" 300
 0 20 * * 1-5 /opt/stock-mobile/run_cron.sh "import lhb; print(lhb.refresh_lhb())" 600
 0 8 * * 1-5 /opt/stock-mobile/run_cron.sh "import concepts; print(concepts.refresh_concepts())" 900
+30 16 * * 1-5 /opt/stock-mobile/run_cron.sh "import momentum; print(momentum.refresh_momentum())" 900
+15 8 * * 1-5 /opt/stock-mobile/run_cron.sh "import momentum; print(momentum.refresh_momentum())" 900

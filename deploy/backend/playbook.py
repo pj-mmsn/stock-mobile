@@ -786,13 +786,35 @@ def analyze_stock(code, d=None):
             entries = res[0].get('entries') or []
             strength = res[0]['strength']
 
-    # ── 角色判定 ──
+    # ── 趋势强度 + 异动风险（必须先算，角色判定要用）──
+    mom, abn, mom_rank = None, None, None
+    try:
+        import momentum as MOM
+        mom = MOM.get_one(code)
+        if mom:
+            abn = mom.get('abn')
+            store = MOM.load_momentum()
+            ranked = sorted(
+                [r for r in store.values() if _f(r.get('chg20'), -999) >= 10],
+                key=lambda r: -_f(r.get('score')))
+            for i, r in enumerate(ranked):
+                if r.get('code') == code:
+                    mom_rank = i + 1
+                    break
+    except Exception:
+        pass
+
+    # ── 角色判定（打板线 + 趋势线，两条腿）──
+    c20 = _f((mom or {}).get('chg20'), 0)
+    c5 = _f((mom or {}).get('chg5'), 0)
+    mom_score = _f((mom or {}).get('score'), 0)
+
     if zt_item:
         lc = limits['limit_count']
         if not is_main:
             role = '杂毛（板块无效应）'
         elif rank_in_sector == 1 and lc >= 2:
-            role = '板块龙头'
+            role = '打板龙头'
         elif lc >= 3:
             role = '高位连板'
         elif rank_in_sector and rank_in_sector <= 3:
@@ -801,10 +823,20 @@ def analyze_stock(code, d=None):
             role = '首板跟风'
         else:
             role = '跟风'
+        # 同时是趋势龙的，标注出来
+        if c20 >= 50 and mom_score >= 60:
+            role += ' · 兼趋势龙头'
     elif zb_item:
         role = '炸板股（分歧）'
+    elif c20 >= 50 or (mom_score >= 80 and c20 >= 30):
+        # ⭐ 关键修正：不涨停但持续大涨 = 趋势龙头
+        role = '趋势龙头（主升浪）'
+    elif c20 >= 20:
+        role = '趋势股（中等强度）'
+    elif mom_score >= 50:
+        role = '偏强势'
     else:
-        role = '未涨停（非梯队）'
+        role = '非热点（既没涨停也没趋势）'
 
     # ── 技术面 ──
     tech = _kline_tech(code, quotes)
@@ -817,10 +849,17 @@ def analyze_stock(code, d=None):
             hist_max = max(hist_max, mp[code])
 
     # ── 结论 ──
+    abn_level = (abn or {}).get('level') or 'safe'
     if veto:
         verdict, level = '不做：%s' % veto, 'bad'
+    elif abn_level == 'triggered':
+        verdict, level = '风险：%s。触发异动后有停牌核查与回调风险，不追高' % \
+            ((abn or {}).get('risks') or ['已触发异动'])[0], 'bad'
     elif entries:
         verdict, level = '可做：%s' % entries[0]['type'], 'good'
+    elif abn_level == 'near':
+        verdict, level = '观察：%s。次日若高开走强可跟，触发异动则减' % \
+            ((abn or {}).get('risks') or ['临近异动阈值'])[0], 'wait'
     elif zt_item and not is_main:
         verdict, level = '不做：所属板块涨停仅%d家，没有板块效应，属杂毛' % sector_zt, 'bad'
     elif zt_item and limits['limit_count'] == 1:
@@ -829,8 +868,12 @@ def analyze_stock(code, d=None):
         verdict, level = '观察：强度够但暂无买点，等信号', 'wait'
     elif zb_item:
         verdict, level = '观察：今日炸板，若明日弱转强可关注', 'wait'
+    elif c20 >= 50:
+        verdict, level = '趋势股：近20日 %+.0f%%，非涨停路线，只能回踩低吸不能追高' % c20, 'wait'
+    elif c20 >= 20:
+        verdict, level = '偏强：近20日 %+.0f%%，但不在当前主线核心，观察' % c20, 'wait'
     else:
-        verdict, level = '不在涨停梯队内', 'info'
+        verdict, level = '非热点：既没涨停也不在趋势里，不在短线射程内', 'info'
 
     # ── 龙虎榜席位（T+1 数据：说明昨天买这只票的是谁）──
     lhb_data = None
@@ -877,6 +920,9 @@ def analyze_stock(code, d=None):
         risks.append('今日炸板 %d 次，封板失败说明抛压重' % _i(zb_item.get('breakCount')))
     if tech.get('chg_5d') is not None and tech['chg_5d'] > 30:
         risks.append('近5日已涨%.0f%%，短期涨幅过大' % tech['chg_5d'])
+    # 异动风险（优先级高，放最前）
+    for r in ((abn or {}).get('risks') or []):
+        risks.insert(0, r)
 
     sent = gate0_sentiment(d)
     return {
@@ -895,6 +941,17 @@ def analyze_stock(code, d=None):
         'tradeable': tradeable, 'trade_note': trade_note,
         'entries': entries, 'veto': veto,
         'technical': tech,
+        'momentum': None if not mom else {
+            'chg5': mom.get('chg5'),
+            'chg10': mom.get('chg10'),
+            'chg20': mom.get('chg20'),
+            'amt': mom.get('amt'),
+            'turnover': mom.get('turnover'),
+            'vol_ratio': mom.get('vol_ratio'),
+            'score': mom.get('score'),
+            'market_rank': mom_rank,
+        },
+        'abnormal': abn,
         'concepts': my_concepts,
         'lhb': lhb_data,
         'history': {'appearances': hist_cnt, 'max_board': hist_max},

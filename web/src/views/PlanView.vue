@@ -83,10 +83,50 @@ function metricCls(n, hi, lo) {
     </div>
 
     <template v-else-if="plan">
-      <!-- ① 情绪阶段：今天能不能做 -->
+      <!-- ① 情绪阶段 -->
       <StageCard :s="plan.sentiment" :verdict="plan.verdict" />
 
-      <!-- ② 主线概念：做什么方向（A股炒概念不炒行业）-->
+      <!-- ② 今日可做（首屏必须直接看到，不能让用户滚 4 屏找"见下"）-->
+      <div class="card todo">
+        <div class="card-hd">
+          ⚔️ 今日可做
+          <span class="spacer" />
+          <span class="tag">{{ plan.actionable.length }} 只</span>
+        </div>
+        <div class="card-bd">
+          <div v-if="!plan.actionable.length" class="empty" style="padding:18px 0">
+            <div class="ico">🛑</div>
+            <div class="t">今日不出手</div>
+            <div class="s">宁缺勿滥。等信号，不追。</div>
+          </div>
+          <div
+            v-for="x in plan.actionable"
+            :key="x.code"
+            class="trow"
+            @click="openStock(x.code)"
+          >
+            <div class="l">
+              <div class="nm">{{ x.name }} <span class="cd num">{{ x.code }}</span></div>
+              <div class="tags">
+                <span class="tagx go">{{ (x.entries[0] || {}).type }}</span>
+                <span class="badge hot">{{ x.limit_count }}板</span>
+              </div>
+            </div>
+            <div class="r">
+              <div class="pos num">≤{{ Math.round((x.position || 0) * 100) }}%</div>
+              <div class="sl num">止损 {{ x.stop_loss ?? '—' }}</div>
+            </div>
+          </div>
+          <div v-if="plan.rejected.length" class="rej">
+            <span class="rl">已否决</span>
+            <span v-for="x in plan.rejected" :key="x.code" class="ri">
+              ✗ {{ x.name }}<span class="why">（{{ x.veto }}）</span>
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <!-- ③ 主线概念 -->
       <ConceptBoard
         :concepts="plan.concepts ? plan.concepts.main : []"
         :total="plan.concepts ? plan.concepts.total : 0"
@@ -94,41 +134,34 @@ function metricCls(n, hi, lo) {
         @open="openStock"
       />
 
-      <!-- ③ 可执行标的：具体哪只 -->
-      <div class="card">
-        <div class="card-hd">
-          ⚔️ 可执行标的
-          <span class="tag">Gate 3+4</span>
-          <span class="spacer" />
-          <span class="tag">{{ plan.actionable.length }} 只</span>
-        </div>
+      <!-- ④ 可执行明细（买点条件/失效条件）-->
+      <div v-if="plan.actionable.length" class="card">
+        <div class="card-hd">📋 买点明细<span class="spacer" /><span class="tag">Gate 3+4</span></div>
         <div class="card-bd">
-          <div v-if="!plan.actionable.length" class="empty">
-            <div class="ico">🛑</div>
-            <div class="t">今日不出手</div>
-            <div class="s">宁缺勿滥。等信号，不追。</div>
-          </div>
-          <template v-else>
-            <EntryCard v-for="x in plan.actionable" :key="x.code" :x="x" @open="openStock" />
-          </template>
-
-          <div v-if="plan.rejected.length" style="margin-top:13px;padding-top:11px;border-top:1px dashed var(--line)">
-            <div style="font-size:11.5px;color:var(--txt3);margin-bottom:7px">已否决</div>
-            <div
-              v-for="x in plan.rejected"
-              :key="x.code"
-              style="font-size:12.5px;color:var(--txt2);padding:7px 0;border-bottom:1px solid rgba(35,45,58,.5)"
-            >
-              <span style="color:var(--up);font-weight:700;margin-right:6px">✗</span>
-              {{ x.name }}
-              <span class="num" style="color:var(--txt3);font-size:11px">{{ x.code }}</span>
-              — {{ x.veto }}
-            </div>
-          </div>
+          <EntryCard v-for="x in plan.actionable" :key="x.code" :x="x" @open="openStock" />
         </div>
       </div>
 
-      <!-- ④ 情绪指标（佐证：为什么是这个阶段）-->
+      <!-- ⑤ 龙头强度 -->
+      <div v-if="plan.leaders.length" class="card">
+        <div class="card-hd">
+          👑 龙头强度
+          <span class="tag">Gate 2</span>
+          <span class="spacer" />
+          <span class="tag">点击看诊断</span>
+        </div>
+        <div class="card-bd">
+          <LeaderRow
+            v-for="(l, i) in plan.leaders.slice(0, 8)"
+            :key="l.code"
+            :l="l"
+            :rank="i + 1"
+            @open="openStock"
+          />
+        </div>
+      </div>
+
+      <!-- ⑥ 情绪指标 -->
       <div class="card">
         <div class="card-hd">
           📊 情绪指标
@@ -169,35 +202,14 @@ function metricCls(n, hi, lo) {
               <div class="k">昨涨停溢价</div>
             </div>
           </div>
-
           <div v-if="plan.sentiment.prev_gap_note" style="margin-top:11px;font-size:11.5px;color:var(--txt3);line-height:1.6">
             ℹ {{ plan.sentiment.prev_gap_note }}
           </div>
-
           <Ladder :ladder="plan.sentiment.ladder" />
         </div>
       </div>
 
-      <!-- ⑤ 龙头强度：观察名单 -->
-      <div v-if="plan.leaders.length" class="card">
-        <div class="card-hd">
-          👑 龙头强度
-          <span class="tag">Gate 2</span>
-          <span class="spacer" />
-          <span class="tag">点击看诊断</span>
-        </div>
-        <div class="card-bd">
-          <LeaderRow
-            v-for="(l, i) in plan.leaders.slice(0, 10)"
-            :key="l.code"
-            :l="l"
-            :rank="i + 1"
-            @open="openStock"
-          />
-        </div>
-      </div>
-
-      <!-- ⑥ 行业（辅助视角）-->
+      <!-- ⑦ 行业（辅助）-->
       <SectorList
         :main="plan.mainlines.main"
         :excluded-count="plan.mainlines.excluded_count"
@@ -206,3 +218,30 @@ function metricCls(n, hi, lo) {
     </template>
   </div>
 </template>
+
+<style scoped>
+.card.todo { border-color: rgba(74, 158, 255, .32); }
+.trow {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 0; border-bottom: 1px solid rgba(35, 45, 58, .55);
+  cursor: pointer;
+}
+.trow:last-of-type { border-bottom: none; }
+.trow:active { opacity: .75; }
+.trow .l { flex: 1; min-width: 0; }
+.trow .nm { font-size: 15px; font-weight: 650; }
+.trow .cd { font-size: 11px; color: var(--txt3); font-weight: 400; }
+.trow .tags { display: flex; gap: 6px; margin-top: 5px; flex-wrap: wrap; }
+.tagx { font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 5px; }
+.tagx.go { background: rgba(47, 184, 122, .16); color: var(--down); }
+.trow .r { text-align: right; flex-shrink: 0; }
+.trow .pos { font-size: 15px; font-weight: 700; color: var(--warn); }
+.trow .sl { font-size: 10.5px; color: var(--txt3); margin-top: 3px; }
+.rej {
+  margin-top: 11px; padding-top: 10px; border-top: 1px dashed var(--line2);
+  font-size: 11.5px; line-height: 1.9;
+}
+.rej .rl { color: var(--txt3); display: block; margin-bottom: 3px; }
+.rej .ri { display: block; color: var(--txt2); }
+.rej .why { color: var(--txt3); font-size: 11px; }
+</style>
