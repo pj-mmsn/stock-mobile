@@ -27,6 +27,41 @@ const err = ref('')
 const d = ref(null)
 const adding = ref(false)
 
+/* ── 快速跳转：抽屉内容有 5~6 屏，没有导航很难找东西 ── */
+const sections = ref([])
+const bdEl = ref(null)
+
+function buildSections() {
+  sections.value = []
+  const bd = bdEl.value
+  if (!bd) return
+  // 等 DOM 渲染完
+  requestAnimationFrame(() => {
+    const cards = [...bd.querySelectorAll('.card')].filter((c) => c.querySelector('.card-hd'));
+    sections.value = cards.map((c, i) => {
+      c.setAttribute('data-sec', String(i));
+      const hd = c.querySelector('.card-hd');
+      let title = (hd.innerText || '').split(String.fromCharCode(10))[0].trim();
+      title = title
+        .replace(/[\u{1F000}-\u{1FAFF}\u{2190}-\u{23FF}\u{2600}-\u{27BF}\u{FE00}-\u{FE0F}\u{2B00}-\u{2BFF}\u{25A0}-\u{25FF}]/gu, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/\s*[0-9]+\s*[\u4e2a\u6761\u53ea\u5bb6]?$/, '')
+        .trim();
+      return { i, title: title.slice(0, 6) };
+    });
+  })
+}
+
+function jumpTo(i) {
+  const bd = bdEl.value
+  if (!bd) return
+  const el = bd.querySelector(`[data-sec="${i}"]`)
+  if (!el) return
+  const top = el.offsetTop - bd.offsetTop - 54
+  bd.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+}
+
 /* ── 手势状态 ── */
 const dx = ref(0)
 const dy = ref(0)
@@ -121,6 +156,7 @@ async function load() {
     err.value = e.message
   } finally {
     loading.value = false
+    buildSections()
   }
 }
 
@@ -189,7 +225,12 @@ async function doAdd() {
       </button>
     </div>
 
-    <div class="sheet-bd">
+    <!-- 快速跳转 chips -->
+    <div v-if="sections.length > 2" class="jumpbar">
+      <button v-for="x in sections" :key="x.i" @click="jumpTo(x.i)">{{ x.title }}</button>
+    </div>
+
+    <div ref="bdEl" class="sheet-bd">
       <div v-if="loading" class="empty">
         <div class="spin" />
         <div class="t" style="margin-top:10px">正在分析…</div>
@@ -272,6 +313,21 @@ async function doAdd() {
 }
 .sheet-hd .x span { font-size: 28px; line-height: 1; margin-top: -2px; }
 .sheet-hd .x:active { background: rgba(255, 255, 255, .08); color: var(--txt); }
+
+.jumpbar {
+  display: flex; gap: 6px; overflow-x: auto; flex-shrink: 0;
+  padding: 9px 12px; border-bottom: 1px solid var(--line);
+  scrollbar-width: none;
+}
+.jumpbar::-webkit-scrollbar { display: none; }
+.jumpbar button {
+  flex-shrink: 0; min-height: 30px; padding: 6px 11px;
+  background: var(--surface2); border: 1px solid var(--line2);
+  border-radius: 8px; color: var(--txt2);
+  font-size: 11.5px; font-weight: 600; white-space: nowrap;
+  cursor: pointer; font-family: inherit;
+}
+.jumpbar button:active { background: rgba(74, 158, 255, .16); color: var(--info); }
 
 .sheet-bd {
   flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch;
