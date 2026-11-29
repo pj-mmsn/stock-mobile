@@ -109,7 +109,7 @@ function freshSummary() {
 
     <template v-else-if="plan">
       <!-- ═══ 首屏：今天做什么 ═══ -->
-      <StageCard :s="plan.sentiment" :verdict="plan.verdict" />
+      <StageCard :s="plan.sentiment" :verdict="plan.verdict" :ds="plan.data_status" />
 
       <!-- 数据新鲜度（一行，放最显眼处）-->
       <div v-if="fresh && fresh.ok" class="freshline">
@@ -119,8 +119,6 @@ function freshSummary() {
         <span>{{ (fresh.items.find(i => i.key === 'momentum') || {}).age || '—' }} 趋势</span>
         <span class="sep">·</span>
         <span>{{ (fresh.items.find(i => i.key === 'ztpool') || {}).age || '—' }} 涨停池</span>
-        <span class="sp" />
-        <span class="sv">服务 {{ fresh.server_time.slice(11, 16) }}</span>
       </div>
 
       <!-- 今日可做（默认展开，最核心）-->

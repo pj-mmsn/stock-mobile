@@ -368,6 +368,88 @@ def _momentum_map():
     return m
 
 
+def data_status(data_date=None):
+    """数据日期口径：告诉用户「你看到的这些是哪个交易日的」
+
+    返回 {date, date_str, expected, expected_str, is_stale, stale_days, note, level}
+    """
+    P = _P()
+    now = datetime.now()
+    iso = None
+    try:
+        iso = now.isoweekday()      # 1=周一 ... 7=周日
+    except Exception:
+        pass
+    hm = now.hour * 60 + now.minute
+
+    def is_td(d):
+        try:
+            return bool(P.is_trade_day(d))
+        except Exception:
+            return d.isoweekday() <= 5
+
+    # 期望数据日：今天交易日且过了 09:30 → 今天；否则往前找最近交易日
+    expected = None
+    if is_td(now) and hm >= 9 * 60 + 30:
+        expected = now
+    else:
+        cur = now
+        for _ in range(20):
+            cur = cur - timedelta(days=1)
+            if is_td(cur):
+                expected = cur
+                break
+
+    def fmt(d):
+        if not d:
+            return ''
+        wd = '周一周二周三周四周五周六周日'[d.isoweekday() * 2 - 2:d.isoweekday() * 2]
+        return '%s（%s）' % (d.strftime('%Y-%m-%d'), wd)
+
+    out = {
+        'server_time': now.strftime('%Y-%m-%d %H:%M'),
+        'date': str(data_date) if data_date else None,
+        'date_str': '',
+        'expected': expected.strftime('%Y%m%d') if expected else None,
+        'expected_str': fmt(expected),
+        'is_stale': False,
+        'stale_days': 0,
+        'level': 'ok',
+        'note': '',
+    }
+
+    if not data_date:
+        out['level'] = 'unknown'
+        out['note'] = '数据日期未知'
+        return out
+
+    ds = str(data_date)
+    if len(ds) == 8:
+        try:
+            d = datetime.strptime(ds, '%Y%m%d')
+            out['date_str'] = fmt(d)
+            if expected:
+                gap = (expected - d).days
+                out['stale_days'] = gap
+                if gap <= 0:
+                    out['note'] = '数据为最新交易日'
+                elif gap <= 4:
+                    out['is_stale'] = True
+                    out['level'] = 'warn'
+                    out['note'] = ('数据为 %s，比应有交易日 %s 落后 %d 天。'
+                                   '若刚收盘，盘后任务可能还在跑'
+                                   % (out['date_str'], out['expected_str'], gap))
+                else:
+                    out['is_stale'] = True
+                    out['level'] = 'bad'
+                    out['note'] = ('⚠ 数据严重滞后：%s，应为 %s（落后 %d 天）。'
+                                   '请检查盘后任务是否正常'
+                                   % (out['date_str'], out['expected_str'], gap))
+        except Exception:
+            pass
+    return out
+
+
 def momentum_watch(topn=12, nearn=10):
     """热门股榜 + 异动监控
 
@@ -800,6 +882,7 @@ def build_plan(write_snapshot=True):
         'ts': d['ts'], 'date': d.get('date'),
         'elapsed_ms': int((time.time() - t0) * 1000),
         'verdict': verdict,
+        'data_status': data_status(d.get('date')),
         'sentiment': sent,
         'mainlines': {
             'main': ml['main'], 'top8': ml['all'][:8],

@@ -4,6 +4,13 @@ import { getZtPool, getZbPool, getLhb, fmtPct, fmtAmt, fmtNum } from '../api'
 import { openStock } from '../sheet'
 
 const tab = ref('zt')
+const sortBy = ref('lian')   // lian=连板 | time=封板时间 | seal=封单 | amt=成交额
+const SORTS = [
+  { k: 'lian', label: '连板' },
+  { k: 'time', label: '封板时间' },
+  { k: 'seal', label: '封单' },
+  { k: 'chg', label: '涨幅' },
+]
 const loading = ref(true)
 const err = ref('')
 const zt = ref([])
@@ -35,9 +42,25 @@ async function load() {
 onMounted(load)
 
 /* 涨停池按连板降序 */
-const ztSorted = computed(() =>
-  [...zt.value].sort((a, b) => (b.limitCount || 1) - (a.limitCount || 1) || (b.seal || 0) - (a.seal || 0))
-)
+const ztSorted = computed(() => {
+  const arr = [...zt.value]
+  const k = sortBy.value
+  if (k === 'time') {
+    // 封板时间越早越强（firstTime 是 HHMMSS 数值，0/空最弱）
+    arr.sort((a, b) => {
+      const ta = Number(a.firstTime) || 999999
+      const tb = Number(b.firstTime) || 999999
+      return ta - tb
+    })
+  } else if (k === 'seal') {
+    arr.sort((a, b) => (b.seal || 0) - (a.seal || 0))
+  } else if (k === 'chg') {
+    arr.sort((a, b) => (b.change_pct || 0) - (a.change_pct || 0))
+  } else {
+    arr.sort((a, b) => (b.limitCount || 1) - (a.limitCount || 1) || (b.seal || 0) - (a.seal || 0))
+  }
+  return arr
+})
 const zbSorted = computed(() =>
   [...zb.value].sort((a, b) => (b.breakCount || 0) - (a.breakCount || 0))
 )
@@ -85,6 +108,14 @@ function firstTimeText(t) {
           涨停池
           <span class="spacer" />
           <span class="tag">{{ ztDate }}</span>
+        </div>
+        <div class="sortbar">
+          <span class="sl">排序</span>
+          <button
+            v-for="o in SORTS" :key="o.k"
+            :class="{ on: sortBy === o.k }"
+            @click="sortBy = o.k"
+          >{{ o.label }}</button>
         </div>
         <div class="card-bd">
           <div v-if="!ztSorted.length" class="empty"><div class="ico">—</div><div class="t">无数据</div></div>
@@ -174,4 +205,15 @@ function firstTimeText(t) {
   font-size: 10.5px; padding: 0 5px; border-radius: 8px;
   background: var(--line2); color: var(--txt2); font-weight: 700;
 }
+.sortbar {
+  display: flex; gap: 5px; align-items: center;
+  padding: 8px 14px; border-bottom: 1px solid var(--line);
+}
+.sortbar .sl { font-size: 10.5px; color: var(--txt3); margin-right: 3px; }
+.sortbar button {
+  font-size: 11px; padding: 3px 9px; border-radius: 6px;
+  background: var(--surface2); border: 1px solid transparent;
+  color: var(--txt3); cursor: pointer; font-family: inherit;
+}
+.sortbar button.on { background: rgba(74, 158, 255, .15); border-color: rgba(74, 158, 255, .4); color: var(--info); font-weight: 600; }
 </style>
