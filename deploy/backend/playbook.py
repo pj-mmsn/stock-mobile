@@ -672,9 +672,10 @@ def gate3_entries(sent, leaders, max_out=5):
         # ② 陈小群铁律
         if not veto and L['turnover'] is not None and L['turnover'] > 60:
             veto = '换手 %.0f%% 死亡换手，不碰' % L['turnover']
-        elif not veto and L['tradeable'] <= 0.0:
+        elif not veto and (L.get('tradeable') or 0.0) <= 0.0:
             veto = L['trade_note'] or '买不到'
-        elif not veto and L['seal_ratio'] <= 0.3:
+        elif not veto and L['seal_ratio'] is not None and L['seal_ratio'] <= 0.3:
+            # seal_ratio 可能为 None（东财接口偶发缺字段）→ 必须判 None
             veto = '封单占流通仅 %.2f%%，封板不坚决' % L['seal_ratio']
 
         if not veto:
@@ -689,8 +690,14 @@ def gate3_entries(sent, leaders, max_out=5):
             #     平开 0~2%     -0.07%
             #     高开>5%       -1.95% 胜率22.9%   ← 但晋级3板率 64.8%
             #   → 结论：低开才买；高开>5% 等回落，不追
-            if (lc == 2 and L['first_min'] <= 30 and L['seal_ratio'] >= 1.0
-                    and to is not None and 5 <= to <= 35 and L['break_count'] == 0):
+            # None 保护：first_min / seal_ratio 可能为 None
+            _fm = L.get('first_min')
+            _sr = L.get('seal_ratio')
+            if (lc == 2
+                    and _fm is not None and _fm <= 30
+                    and _sr is not None and _sr >= 1.0
+                    and to is not None and 5 <= to <= 35
+                    and (L.get('break_count') or 0) == 0):
                 entries.append({
                     'type': '二板定龙头',
                     'trigger': ('次日【低开 -2% 以内】才介入；若大幅低开<-3% 更好（回测 +2.52%）。'
@@ -699,7 +706,7 @@ def gate3_entries(sent, leaders, max_out=5):
                     'note': ('开盘%d分封板、封单占比%.2f%%、换手%.0f%%=充分换手。'
                              '回测：2板晋级3板率 32.7%%（1板仅16.7%%），是有效的龙头筛选；'
                              '但买入时机决定盈亏 —— 低开买赚，高开追亏'
-                             % (L['first_min'], L['seal_ratio'], to)),
+                             % (_fm, _sr, to)),
                     'weight': 1.0,
                 })
                 # ⭐ 高开情形的独立提示（这是回测里最大的坑）
@@ -714,7 +721,7 @@ def gate3_entries(sent, leaders, max_out=5):
                 })
 
             # ② 弱转强打板：昨日分歧/烂板 → 明日翻红+放量
-            if L['break_count'] >= 1:
+            if (L.get('break_count') or 0) >= 1:
                 entries.append({
                     'type': '弱转强打板',
                     'trigger': ('竞价平开或小幅低开(-2%~+1%)，开盘5分钟内放量拉到 +5% 以上再打。'
@@ -740,7 +747,8 @@ def gate3_entries(sent, leaders, max_out=5):
                 })
 
             # ④ 首板试错：只在启动期，且封单必须坚决
-            if stage.startswith('启动') and lc == 1 and L['seal_ratio'] >= 1.0:
+            if (stage.startswith('启动') and lc == 1
+                    and L.get('seal_ratio') is not None and L['seal_ratio'] >= 1.0):
                 entries.append({
                     'type': '启动期首板试错',
                     'trigger': '次日低开(<-1%)或平开后再放量上攻才买；高开>5%放弃',

@@ -27,3 +27,4 @@
 40 15 * * 1-5 cd /opt/stock-mobile/backend && /opt/stock-mobile/venv/bin/python zt_snapshot.py >> /opt/stock-mobile/zt_snapshot.log 2>&1
 */15 9-16 * * 1-5 cd /opt/stock-mobile/backend && /opt/stock-mobile/venv/bin/python smoke_test.py --quiet --heal >> /opt/stock-mobile/smoke.log 2>&1
 0 8 * * 1-5 cd /opt/stock-mobile/backend && /opt/stock-mobile/venv/bin/python smoke_test.py >> /opt/stock-mobile/smoke.log 2>&1
+5 8 * * 1-5 cd /opt/stock-mobile/backend && /opt/stock-mobile/venv/bin/python branch_test.py >> /opt/stock-mobile/branch_test.log 2>&1
